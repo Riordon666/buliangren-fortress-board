@@ -245,6 +245,14 @@ function createDatabase() {
       UNIQUE (week_id, day_index, user_id)
     );
 
+    CREATE TABLE IF NOT EXISTS package_plan_checkpoints (
+      week_id INTEGER PRIMARY KEY REFERENCES weeks(id) ON DELETE CASCADE,
+      through_day_index INTEGER NOT NULL CHECK (through_day_index BETWEEN 0 AND 7),
+      assignments_json TEXT NOT NULL,
+      deduction_skips_json TEXT NOT NULL,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS package_deduction_rollovers (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       source_week_id INTEGER NOT NULL REFERENCES weeks(id) ON DELETE CASCADE,

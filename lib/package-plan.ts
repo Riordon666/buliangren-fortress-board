@@ -29,6 +29,13 @@ export type PackageDeductionRank = {
   member: ScoreRow;
 };
 
+// A frozen prefix is a scheduling commitment, not a delivery confirmation.
+export type PackagePlanContinuation = {
+  throughDayIndex: number;
+  assignments: PackageAssignment[];
+  deductionSkips: DeductionSkip[];
+};
+
 export function getPackageRoundsByMember(assignments: PackageAssignment[]) {
   const roundsByMember = new Map<number, number[]>();
   for (const assignment of assignments) {
@@ -52,44 +59,62 @@ function weekdayLabel(date: string) {
   ];
 }
 
-export function generatePackagePlan(rows: ScoreRow[], startDate: string, deductionRows = rows) {
+export function generatePackagePlan(rows: ScoreRow[], startDate: string, deductionRows = rows, continuation?: PackagePlanContinuation) {
   const firstRoundMembers = rows.filter((row) => row.score >= FIRST_ROUND_MIN_SCORE);
   const laterRoundMembers = rows.filter((row) => row.score >= LATER_ROUND_MIN_SCORE);
   const totalSlots = PACKAGE_DAYS * PACKAGES_PER_DAY;
-  const assignments: PackageAssignment[] = [];
+  const throughDayIndex = continuation?.throughDayIndex ?? -1;
+  const assignments: PackageAssignment[] = (continuation?.assignments || [])
+    .filter((item) => item.dayIndex <= throughDayIndex).map((item) => ({ ...item }));
   const remainingDeductions = new Map(
     rows.map((row) => [row.userId, Math.max(0, Math.trunc(row.packageDeductions || 0))])
   );
   const appliedDeductions = new Map<number, number>();
-  const deductionSkips: DeductionSkip[] = [];
+  const deductionSkips: DeductionSkip[] = (continuation?.deductionSkips || [])
+    .filter((item) => item.dayIndex <= throughDayIndex).map((item) => ({ ...item }));
+  const processed = new Set(assignments.map((item) => `${item.member.userId}:${item.round}`));
+  for (const skip of deductionSkips) {
+    processed.add(`${skip.userId}:${skip.round}`);
+    remainingDeductions.set(skip.userId, Math.max(0, (remainingDeductions.get(skip.userId) || 0) - 1));
+    appliedDeductions.set(skip.userId, (appliedDeductions.get(skip.userId) || 0) + 1);
+  }
 
-  let round = 1;
+  let nextSlot = (throughDayIndex + 1) * PACKAGES_PER_DAY;
+  // Members who only became eligible after the checkpoint still get their
+  // first-round exemption. A global round cursor must not skip that entitlement.
+  for (const member of firstRoundMembers) {
+    if (nextSlot >= totalSlots) break;
+    if (processed.has(`${member.userId}:1`)) continue;
+    const slot = nextSlot++;
+    assignments.push({ slot, dayIndex: Math.floor(slot / PACKAGES_PER_DAY),
+      position: (slot % PACKAGES_PER_DAY) + 1, round: 1, member });
+    processed.add(`${member.userId}:1`);
+  }
+  let round = Math.max(2, ...assignments.map((item) => item.round), ...deductionSkips.map((item) => item.round));
   let memberIndex = 0;
-  while (assignments.length < totalSlots) {
-    let eligible = round === 1 ? firstRoundMembers : laterRoundMembers;
-    if (!eligible.length) break;
-    if (memberIndex >= eligible.length) {
+  while (nextSlot < totalSlots) {
+    if (!laterRoundMembers.length) break;
+    if (memberIndex >= laterRoundMembers.length) {
       round += 1;
       memberIndex = 0;
-      eligible = laterRoundMembers;
-      if (!eligible.length) break;
     }
 
-    const member = eligible[memberIndex];
+    const member = laterRoundMembers[memberIndex];
     memberIndex += 1;
+    if (processed.has(`${member.userId}:${round}`)) continue;
     const deductions = remainingDeductions.get(member.userId) || 0;
     if (round >= 2 && deductions > 0) {
       remainingDeductions.set(member.userId, deductions - 1);
       appliedDeductions.set(member.userId, (appliedDeductions.get(member.userId) || 0) + 1);
       deductionSkips.push({
         userId: member.userId,
-        dayIndex: Math.min(PACKAGE_DAYS - 1, Math.floor(assignments.length / PACKAGES_PER_DAY)),
+        dayIndex: Math.floor(nextSlot / PACKAGES_PER_DAY),
         round
       });
       continue;
     }
 
-    const slot = assignments.length;
+    const slot = nextSlot++;
     assignments.push({
       slot,
       dayIndex: Math.floor(slot / PACKAGES_PER_DAY),

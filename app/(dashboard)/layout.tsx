@@ -1,7 +1,6 @@
 import { DashboardShell } from "@/components/dashboard-shell";
 import { requireUser } from "@/lib/auth";
-import { getActivePackageWeeks, getPackageDayStatuses, getPackagePlanRows, getShanghaiDate } from "@/lib/data";
-import { generatePackagePlan } from "@/lib/package-plan";
+import { getActivePackageWeeks, getPackageDayStatuses, getPackageSchedule, getShanghaiDate } from "@/lib/data";
 
 export const dynamic = "force-dynamic";
 
@@ -11,7 +10,7 @@ export default async function DashboardLayout({ children }: { children: React.Re
   if (user.accountType === "member") {
     const today = getShanghaiDate();
     for (const week of getActivePackageWeeks(today)) {
-      const plan = generatePackagePlan(getPackagePlanRows(week.id), week.eventDate);
+      const plan = getPackageSchedule(week.id);
       const todayPlan = plan.days.find((day) => day.date === today);
       const sent = todayPlan && getPackageDayStatuses(week.id).some((status) => status.dayIndex === todayPlan.dayIndex);
       if (todayPlan?.assignments.some((assignment) => assignment.member.userId === user.id) && !sent) packageAlert = true;

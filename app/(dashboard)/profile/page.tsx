@@ -4,9 +4,8 @@ import { DeferredMemberHistoryChart } from "@/components/deferred-charts";
 import { AvatarForm, PasswordForm } from "@/components/profile-forms";
 import { requireUser } from "@/lib/auth";
 import { getAchievements } from "@/lib/insights";
-import { getCurrentWeek, getMemberTrend, getPackageAssignmentSnapshots, getPackageDayStatuses, getPackagePlanRows, getScoreChangeEvents } from "@/lib/data";
-import { generatePackagePlan, getPackageRoundsByMember } from "@/lib/package-plan";
-import { mergePackagePlanDays } from "@/lib/package-snapshots";
+import { getCurrentWeek, getMemberTrend, getPackagePlanRows, getPackageSchedule, getScoreChangeEvents } from "@/lib/data";
+import { getPackageRoundsByMember } from "@/lib/package-plan";
 
 export const metadata = { title: "个人信息" };
 
@@ -21,12 +20,7 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
   const currentWeek = getCurrentWeek();
   const currentRows = currentWeek ? getPackagePlanRows(currentWeek.id) : [];
   const current = currentRows.find((row) => row.userId === user.id);
-  const plan = currentWeek ? generatePackagePlan(currentRows, currentWeek.eventDate) : null;
-  const planAssignments = plan && currentWeek ? mergePackagePlanDays(
-    plan.days,
-    getPackageAssignmentSnapshots(currentWeek.id),
-    getPackageDayStatuses(currentWeek.id).map((status) => status.dayIndex)
-  ).flatMap((day) => day.assignments) : [];
+  const planAssignments = currentWeek ? getPackageSchedule(currentWeek.id).assignments : [];
   const rounds = getPackageRoundsByMember(planAssignments).get(user.id) || [];
   const achievements = getAchievements(current, trend, rounds);
   const changes = getScoreChangeEvents(user.id, 6);

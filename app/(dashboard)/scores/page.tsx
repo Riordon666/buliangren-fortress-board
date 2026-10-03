@@ -2,10 +2,9 @@ import { Award, Flame, Gauge, ScrollText, Target, Trophy } from "lucide-react";
 import { Avatar } from "@/components/avatar";
 import { DeferredScoreVisualizations } from "@/components/deferred-charts";
 import { WeekPicker } from "@/components/week-picker";
-import { getCurrentWeek, getLeaderboardRows, getPackageAssignmentSnapshots, getPackageDayStatuses, getPackagePlanRows, getScoreOverview, getWeekById, getWeeks } from "@/lib/data";
-import { generatePackagePlan, getPackageRoundsByMember } from "@/lib/package-plan";
+import { getCurrentWeek, getLeaderboardRows, getPackageSchedule, getScoreOverview, getWeekById, getWeeks } from "@/lib/data";
+import { getPackageRoundsByMember } from "@/lib/package-plan";
 import { requireReadyUser } from "@/lib/auth";
-import { mergePackagePlanDays } from "@/lib/package-snapshots";
 
 export const metadata = { title: "要塞分数统计" };
 
@@ -20,14 +19,7 @@ export default async function ScoresPage({ searchParams }: { searchParams: Promi
     return <div className="empty-state">还没有创建统计周。</div>;
   }
   const rows = getLeaderboardRows(selectedWeek);
-  const packagePlan = generatePackagePlan(getPackagePlanRows(selectedWeek.id), selectedWeek.eventDate);
-  const sentDays = new Set(getPackageDayStatuses(selectedWeek.id).map((status) => status.dayIndex));
-  const displayedAssignments = mergePackagePlanDays(
-    packagePlan.days,
-    getPackageAssignmentSnapshots(selectedWeek.id),
-    sentDays
-  ).flatMap((day) => day.assignments);
-  const packageRounds = getPackageRoundsByMember(displayedAssignments);
+  const packageRounds = getPackageRoundsByMember(getPackageSchedule(selectedWeek.id).assignments);
   const packageRoundsByUser = Object.fromEntries(packageRounds);
   const overview = getScoreOverview(rows);
   const topThree = rows.slice(0, 3);

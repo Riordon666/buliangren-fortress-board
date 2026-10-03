@@ -1,8 +1,7 @@
 import type Database from "better-sqlite3";
-import { generatePackagePlan } from "@/lib/package-plan";
 import { recordDeductionApplications } from "@/lib/package-ledger";
 import { savePackageDaySnapshot } from "@/lib/package-snapshots";
-import type { ScoreRow } from "@/lib/types";
+import { freezePackageScheduleThrough, readPackageSchedule } from "@/lib/package-schedule";
 
 export type PackageConfirmationSource = "manual" | "automatic";
 
@@ -35,30 +34,6 @@ export function getShanghaiClock(date = new Date()) {
   };
 }
 
-function getPlanRows(database: Database.Database, weekId: number): ScoreRow[] {
-  return database.prepare(`
-    SELECT
-      u.id AS userId,
-      u.username,
-      u.display_name AS displayName,
-      u.avatar_url AS avatarUrl,
-      u.note,
-      ws.score,
-      ws.package_round AS packageRound,
-      ws.package_deductions AS packageDeductions,
-      u.package_deduction_total AS packageDeductionTotal,
-      u.package_deduction_pending AS packageDeductionPending,
-      RANK() OVER (ORDER BY ws.score DESC) AS rank
-    FROM weekly_scores ws
-    JOIN users u ON u.id = ws.user_id
-    WHERE ws.week_id = ?
-      AND u.is_active = 1
-      AND u.account_type = 'member'
-      AND u.deleted_at IS NULL
-    ORDER BY ws.score DESC, COALESCE(u.roster_order, 999999), u.display_name COLLATE NOCASE
-  `).all(weekId) as ScoreRow[];
-}
-
 export function confirmPackageDay(database: Database.Database, input: ConfirmPackageDayInput) {
   if (!Number.isInteger(input.weekId) || input.weekId <= 0 ||
     !Number.isInteger(input.dayIndex) || input.dayIndex < 0 || input.dayIndex > 7) {
@@ -71,6 +46,11 @@ export function confirmPackageDay(database: Database.Database, input: ConfirmPac
     `).get(input.weekId) as { eventDate: string; status: string } | undefined;
     if (!week || (input.source === "automatic" && week.status === "draft")) return false;
 
+    if (database.prepare("SELECT 1 FROM package_day_statuses WHERE week_id = ? AND day_index = ?")
+      .get(input.weekId, input.dayIndex)) return false;
+    const plan = readPackageSchedule(database, input.weekId, week.eventDate);
+    // Freeze the queue progress before inserting the sent flag (empty is valid).
+    freezePackageScheduleThrough(database, input.weekId, week.eventDate, input.dayIndex);
     const result = database.prepare(`
       INSERT OR IGNORE INTO package_day_statuses (
         week_id, day_index, marked_by, confirmation_source
@@ -78,7 +58,6 @@ export function confirmPackageDay(database: Database.Database, input: ConfirmPac
     `).run(input.weekId, input.dayIndex, input.markedBy || null, input.source);
     if (!result.changes) return false;
 
-    const plan = generatePackagePlan(getPlanRows(database, input.weekId), week.eventDate);
     const day = plan.days[input.dayIndex];
     savePackageDaySnapshot(database, input.weekId, input.dayIndex, day?.assignments || []);
     recordDeductionApplications(database, input.weekId, input.dayIndex, plan.deductionSkips);

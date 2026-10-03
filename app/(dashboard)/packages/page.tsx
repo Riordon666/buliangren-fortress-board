@@ -6,14 +6,12 @@ import { WeekPicker } from "@/components/week-picker";
 import { MarkPackageSentForm } from "@/components/mark-package-sent-form";
 import { requireReadyUser } from "@/lib/auth";
 import { canConfirmPackageDelivery } from "@/lib/permissions";
-import { getActivePackageWeeks, getCurrentWeek, getPackageAssignmentSnapshots, getPackageDayStatuses, getPackageDeductionApplications, getPackageDeductionRows, getPackagePlanRows, getShanghaiDate, getWeekById, getWeeks } from "@/lib/data";
+import { getActivePackageWeeks, getCurrentWeek, getPackageDayStatuses, getPackageDeductionApplications, getPackageSchedule, getShanghaiDate, getWeekById, getWeeks } from "@/lib/data";
 import {
   FIRST_ROUND_MIN_SCORE,
   LATER_ROUND_MIN_SCORE,
-  PACKAGES_PER_DAY,
-  generatePackagePlan
+  PACKAGES_PER_DAY
 } from "@/lib/package-plan";
-import { mergePackagePlanDays } from "@/lib/package-snapshots";
 
 export const metadata = { title: "发包安排" };
 
@@ -26,15 +24,12 @@ export default async function PackagesPage({ searchParams }: { searchParams: Pro
   const selectedWeek = requestedWeek && (user.role === "admin" || requestedWeek.status !== "draft") ? requestedWeek : getCurrentWeek();
   if (!selectedWeek) return <div className="empty-state">还没有可以生成发包安排的统计周。</div>;
 
-  const rows = getPackagePlanRows(selectedWeek.id);
-  const deductionRows = getPackageDeductionRows(selectedWeek.id);
-  const plan = generatePackagePlan(rows, selectedWeek.eventDate, deductionRows);
+  const plan = getPackageSchedule(selectedWeek.id);
   const appliedDeductions = new Map(getPackageDeductionApplications(selectedWeek.id).map((item) => [item.userId, item.amount]));
   const actualAppliedDeductionCount = [...appliedDeductions.values()].reduce((sum, amount) => sum + amount, 0);
   const today = getShanghaiDate();
   const statuses = new Map(getPackageDayStatuses(selectedWeek.id).map((status) => [status.dayIndex, status]));
-  const snapshots = getPackageAssignmentSnapshots(selectedWeek.id);
-  const displayDays = mergePackagePlanDays(plan.days, snapshots, statuses.keys());
+  const displayDays = plan.days;
   const todayPlan = plan.days.find((day) => day.date === today);
   const todayDisplayDay = displayDays.find((day) => day.date === today);
   const todayStatus = todayPlan ? statuses.get(todayPlan.dayIndex) : undefined;
@@ -104,7 +99,7 @@ export default async function PackagesPage({ searchParams }: { searchParams: Pro
           <span><i>02</i>第一轮仅限 40 分及以上</span>
           <span><i>03</i>第二轮起仅限 60 分及以上</span>
           <span><i>04</i>每轮结束后从榜首重新开始</span>
-          <span><i>05</i>第一轮不扣包，第二轮起按记录逐次跳过</span>
+          <span><i>05</i>第一轮不扣包；调整从明天起执行，今天和已发名单不变</span>
           <span><i>06</i>每日 23:30 未手动确认时由系统自动确认</span>
         </div>
       </section>

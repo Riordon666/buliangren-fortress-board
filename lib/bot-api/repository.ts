@@ -1,9 +1,9 @@
 import type Database from "better-sqlite3";
 import {
   FIRST_ROUND_MIN_SCORE,
-  LATER_ROUND_MIN_SCORE,
-  generatePackagePlan
+  LATER_ROUND_MIN_SCORE
 } from "@/lib/package-plan";
+import { readPackageSchedule } from "@/lib/package-schedule";
 import { snapshotsToAssignments } from "@/lib/package-snapshot-view";
 import { getScoreOverview, queryScoreRows } from "@/lib/score-read-model";
 import { getDateDayIndex, getShanghaiDate, selectCurrentWeek } from "@/lib/shanghai-date";
@@ -276,8 +276,9 @@ export class BotFactsRepository {
   }
 
   private getCurrentPackageAssignments(week: BotVisibleWeek, dayIndex: number) {
-    const rows = this.getVisibleScoreRows(week.id, true);
-    const plan = generatePackagePlan(rows, week.eventDate);
+    const plan = readPackageSchedule(this.database, week.id, week.eventDate, {
+      rows: this.getVisibleScoreRows(week.id, true)
+    });
     const day = plan.days.find((item) => item.dayIndex === dayIndex);
     if (!day) throw new BotRepositoryInvariantError();
     return day.assignments;

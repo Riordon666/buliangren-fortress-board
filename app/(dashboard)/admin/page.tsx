@@ -6,9 +6,8 @@ import { Avatar } from "@/components/avatar";
 import { WeekPicker } from "@/components/week-picker";
 import { ONLINE_WINDOW_MS } from "@/lib/constants";
 import { requireAdmin } from "@/lib/auth";
-import { getAuditLogs, getCurrentWeek, getLeaderboardRows, getMembers, getPackageAssignmentSnapshots, getPackageDayStatuses, getPackagePlanRows, getScoreRows, getShanghaiDate, getWeekById, getWeeks } from "@/lib/data";
-import { generatePackagePlan, getPackageRoundsByMember } from "@/lib/package-plan";
-import { mergePackagePlanDays } from "@/lib/package-snapshots";
+import { getAuditLogs, getCurrentWeek, getLeaderboardRows, getMembers, getPackageSchedule, getShanghaiDate, getWeekById, getWeeks } from "@/lib/data";
+import { getPackageRoundsByMember } from "@/lib/package-plan";
 
 export const metadata = { title: "管理员页面" };
 
@@ -60,19 +59,8 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
     || null;
   const scores = week ? getLeaderboardRows(week) : [];
   const deductionRequestId = randomUUID();
-  const nextWeek = week
-    ? weeks.filter((item) => item.eventDate > week.eventDate)
-      .sort((left, right) => left.eventDate.localeCompare(right.eventDate) || left.id - right.id)[0] || null
-    : null;
-  const nextWeekDeductions = new Map(
-    nextWeek ? getScoreRows(nextWeek.id).map((row) => [row.userId, row.packageDeductions]) : []
-  );
   const packageRounds = week
-    ? getPackageRoundsByMember(mergePackagePlanDays(
-      generatePackagePlan(getPackagePlanRows(week.id), week.eventDate).days,
-      getPackageAssignmentSnapshots(week.id),
-      getPackageDayStatuses(week.id).map((status) => status.dayIndex)
-    ).flatMap((day) => day.assignments))
+    ? getPackageRoundsByMember(getPackageSchedule(week.id).assignments)
     : new Map<number, number[]>();
   const audits = getAuditLogs();
 
@@ -134,7 +122,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
       {week && (
         <section className="panel score-editor-panel">
           <div className="panel-heading">
-            <div><span className="eyebrow">SCORE CONTROL</span><h2>本期分数、自动轮次与扣包</h2><p>{week.title} · 输入正数增加扣包，输入 -1 可撤销一次；调整会同步到下一统计周。</p></div>
+            <div><span className="eyebrow">SCORE CONTROL</span><h2>本期分数、自动轮次与扣包</h2><p>{week.title} · 扣包调整从北京时间明天起生效，保存后立即刷新本期剩余发包安排；今天和已发名单保持不变。</p></div>
           </div>
           {week.status === "locked" ? <div className="compact-empty">这个统计周已经锁定。如需修正，请先在统计周管理中解除锁定。</div> : <form action={saveScoresAction}>
             <input type="hidden" name="weekId" value={week.id} />
@@ -153,7 +141,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                       <td>{rounds.length ? <span className="round-badge-list">{rounds.map((round) => <span key={round} className={`round-badge round-badge-${round}`}>第 {round} 轮</span>)}</span> : <span className="muted">本期未排到</span>}</td>
                       <td>
                         <div className="deduction-add-control">
-                          <span><strong>累计 {row.packageDeductionTotal} 次</strong><small>{row.packageDeductions > 0 ? `本期执行 ${row.packageDeductions} 次 · ` : ""}{nextWeek ? `${nextWeek.title} 已登记 ${nextWeekDeductions.get(row.userId) || 0} 次` : `待创建下一周 ${row.packageDeductionPending} 次`}</small></span>
+                          <span><strong>累计 {row.packageDeductionTotal} 次</strong><small>本期登记 {row.packageDeductions} 次{row.packageDeductionPending > 0 ? ` · 未分配 ${row.packageDeductionPending} 次` : ""}</small></span>
                           <label><small>调整</small><input key={`${row.userId}-${row.packageDeductionTotal}`} className="table-input deduction-input" type="number" min="-99" max="99" name={`deduction_add_${row.userId}`} defaultValue="0" aria-label={`${row.displayName}调整扣包次数，负数为减少`} /></label>
                         </div>
                       </td>
@@ -163,7 +151,7 @@ export default async function AdminPage({ searchParams }: { searchParams: Promis
                 </tbody>
               </table>
             </div>
-            <div className="editor-actions"><span>输入 1 增加一次，输入 -1 减少一次；累计数不会低于 0，第一轮仍不受扣包影响。</span><SaveScoresButton /></div>
+            <div className="editor-actions"><span>输入 1 增加一次，输入 -1 减少一次；第一轮不扣包，未执行完的次数自动顺延。</span><SaveScoresButton /></div>
           </form>}
         </section>
       )}

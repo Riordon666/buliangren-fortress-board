@@ -2,10 +2,9 @@ import Link from "next/link";
 import { ArrowRight, Award, CalendarClock, CheckCircle2, Gauge, Gift, Sparkles, Target, TrendingUp } from "lucide-react";
 import { requireReadyUser } from "@/lib/auth";
 import { Avatar } from "@/components/avatar";
-import { getActivePackageWeeks, getCurrentWeek, getMemberTrend, getPackageAssignmentSnapshots, getPackageDayStatuses, getPackageDeductionRows, getPackagePlanRows, getShanghaiDate } from "@/lib/data";
+import { getActivePackageWeeks, getCurrentWeek, getMemberTrend, getPackageDayStatuses, getPackagePlanRows, getPackageSchedule, getShanghaiDate } from "@/lib/data";
 import { getAchievements } from "@/lib/insights";
-import { generatePackagePlan, getPackageRoundsByMember } from "@/lib/package-plan";
-import { mergePackagePlanDays, snapshotsToAssignments } from "@/lib/package-snapshots";
+import { getPackageRoundsByMember } from "@/lib/package-plan";
 
 export const metadata = { title: "我的作战室" };
 
@@ -16,13 +15,8 @@ export default async function HomePage() {
   if (!week) return <div className="empty-state">还没有创建统计周。</div>;
   const rows = getPackagePlanRows(week.id);
   const current = rows.find((row) => row.userId === user.id);
-  const plan = generatePackagePlan(rows, week.eventDate, getPackageDeductionRows(week.id));
-  const currentStatuses = getPackageDayStatuses(week.id);
-  const displayedPlanDays = mergePackagePlanDays(
-    plan.days,
-    getPackageAssignmentSnapshots(week.id),
-    currentStatuses.map((status) => status.dayIndex)
-  );
+  const plan = getPackageSchedule(week.id);
+  const displayedPlanDays = plan.days;
   const trend = getMemberTrend(user.id);
   const previous = trend.at(-2);
   const scoreDelta = current && previous ? current.score - previous.score : null;
@@ -30,12 +24,10 @@ export default async function HomePage() {
   const achievements = getAchievements(current, trend, rounds);
   const today = getShanghaiDate();
   const todayCycles = getActivePackageWeeks(today).map((cycle) => {
-    const cyclePlan = generatePackagePlan(getPackagePlanRows(cycle.id), cycle.eventDate, getPackageDeductionRows(cycle.id));
+    const cyclePlan = cycle.id === week.id ? plan : getPackageSchedule(cycle.id);
     const day = cyclePlan.days.find((item) => item.date === today)!;
     const status = getPackageDayStatuses(cycle.id).find((item) => item.dayIndex === day.dayIndex);
-    const snapshots = status ? getPackageAssignmentSnapshots(cycle.id).filter((item) => item.dayIndex === day.dayIndex) : [];
-    const assignments = status ? snapshotsToAssignments(snapshots) : day.assignments;
-    return { cycle, day: { ...day, assignments }, status, assignment: assignments.find((item) => item.member.userId === user.id) };
+    return { cycle, day, status, assignment: day.assignments.find((item) => item.member.userId === user.id) };
   });
   const todayAssignment = todayCycles.find((cycle) => cycle.cycle.id === week.id)?.assignment;
   const nextAssignment = displayedPlanDays.flatMap((day) => day.assignments.map((assignment) => ({ day, assignment })))

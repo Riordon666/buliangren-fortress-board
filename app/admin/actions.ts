@@ -9,7 +9,9 @@ import { z } from "zod";
 import { requireAdmin, revokeUserSessions, writeAuditLog } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { getShanghaiDate } from "@/lib/data";
-import { recordPackageDeduction, recordPackageDeductionCorrection } from "@/lib/package-deductions";
+import { findNextDayDeductionWeek, hasPackageAdjustment, recordNextDayPackageAdjustment } from "@/lib/package-deductions";
+import { freezePackageScheduleThrough } from "@/lib/package-schedule";
+import { addDateDays, getDateDayIndex } from "@/lib/shanghai-date";
 import { hashPassword } from "@/lib/password";
 import { recordScoreChange } from "@/lib/score-changes";
 import { backupDirectory, uploadDirectory } from "@/lib/storage-paths";
@@ -312,12 +314,6 @@ export async function saveScoresAction(formData: FormData) {
 
   const db = getDb();
   const getWeek = db.prepare("SELECT id, event_date AS eventDate, status FROM weeks WHERE id = ?");
-  const getNextWeek = db.prepare(`
-    SELECT id, title FROM weeks
-    WHERE event_date > ?
-    ORDER BY event_date ASC, id ASC
-    LIMIT 1
-  `);
   const getRows = db.prepare(`
     SELECT ws.user_id AS userId, ws.score
     FROM weekly_scores ws
@@ -331,10 +327,25 @@ export async function saveScoresAction(formData: FormData) {
   db.transaction(() => {
     const week = getWeek.get(weekId) as { id: number; eventDate: string; status: string } | undefined;
     if (!week || week.status === "locked") return;
-    const nextWeek = getNextWeek.get(week.eventDate) as { id: number; title: string } | undefined;
+    const today = getShanghaiDate();
+    const effectiveWeek = findNextDayDeductionWeek(db, weekId, today);
     const rows = getRows.all(weekId) as Array<{ userId: number; score: number }>;
     let totalDeductionAdjustment = 0;
     const deductionDetails: Array<{ userId: number; adjustment: number }> = [];
+
+    // Preserve today's queue before applying any score changes in this submit.
+    // This must happen once for the whole transaction, not once per edited row.
+    const hasNewAdjustment = rows.some((row) => {
+      const value = Number(formData.get(`deduction_add_${row.userId}`));
+      return Number.isInteger(value) && value !== 0 && Math.abs(value) <= 99 &&
+        !hasPackageAdjustment(db, requestId, row.userId);
+    });
+    if (hasNewAdjustment) {
+      freezePackageScheduleThrough(db, week.id, week.eventDate, getDateDayIndex(week.eventDate, today));
+      if (effectiveWeek && effectiveWeek.id !== week.id) {
+        freezePackageScheduleThrough(db, effectiveWeek.id, effectiveWeek.eventDate, getDateDayIndex(effectiveWeek.eventDate, today));
+      }
+    }
 
     for (const row of rows) {
       if (!formData.has(`score_${row.userId}`)) continue;
@@ -353,31 +364,13 @@ export async function saveScoresAction(formData: FormData) {
 
       const adjustment = Number(formData.get(`deduction_add_${row.userId}`));
       if (!Number.isInteger(adjustment) || adjustment === 0 || adjustment < -99 || adjustment > 99) continue;
-      if (adjustment > 0) {
-        const recorded = recordPackageDeduction(db, {
-          requestId,
-          sourceWeekId: weekId,
-          effectiveWeekId: nextWeek?.id || null,
-          userId: row.userId,
-          amount: adjustment,
-          createdBy: admin.id
-        });
-        if (!recorded) continue;
-        totalDeductionAdjustment += adjustment;
-        deductionDetails.push({ userId: row.userId, adjustment });
-      } else {
-        const removed = recordPackageDeductionCorrection(db, {
-          requestId,
-          sourceWeekId: weekId,
-          preferredWeekId: nextWeek?.id || null,
-          userId: row.userId,
-          amount: Math.abs(adjustment),
-          createdBy: admin.id
-        });
-        if (!removed) continue;
-        totalDeductionAdjustment -= removed;
-        deductionDetails.push({ userId: row.userId, adjustment: -removed });
-      }
+      const applied = recordNextDayPackageAdjustment(db, {
+        requestId, sourceWeekId: weekId, userId: row.userId, adjustment,
+        createdBy: admin.id, today
+      });
+      if (!applied) continue;
+      totalDeductionAdjustment += applied;
+      deductionDetails.push({ userId: row.userId, adjustment: applied });
     }
 
     writeAuditLog(admin.id, "批量更新要塞分数", undefined, { weekId, memberCount: rows.length });
@@ -385,10 +378,15 @@ export async function saveScoresAction(formData: FormData) {
       writeAuditLog(admin.id, "调整扣包记录", undefined, {
         requestId,
         sourceWeekId: weekId,
-        effectiveWeekId: nextWeek?.id || null,
+        effectiveWeekId: effectiveWeek?.id || null,
+        effectiveFrom: effectiveWeek && effectiveWeek.eventDate > today ? effectiveWeek.eventDate : addDateDays(today, 1),
         adjustment: totalDeductionAdjustment,
         members: deductionDetails
       });
+      db.prepare(`
+        INSERT INTO app_settings (key, value) VALUES ('package_plan_revision', '1')
+        ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT), updated_at = CURRENT_TIMESTAMP
+      `).run();
     }
   }).immediate();
   revalidatePath("/scores");

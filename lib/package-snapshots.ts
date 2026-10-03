@@ -38,6 +38,10 @@ export function backfillMissingPackageSnapshots(database: Database.Database) {
       SELECT 1 FROM package_assignments a
       WHERE a.week_id = p.week_id AND a.day_index = p.day_index
     )
+      AND NOT EXISTS (
+        SELECT 1 FROM package_plan_checkpoints c
+        WHERE c.week_id = p.week_id AND c.through_day_index >= p.day_index
+      )
     ORDER BY w.event_date ASC, p.day_index ASC
   `).all() as Array<{ weekId: number; dayIndex: number; eventDate: string }>;
   const getRows = database.prepare(`

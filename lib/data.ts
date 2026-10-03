@@ -1,5 +1,6 @@
 import { getDb } from "@/lib/db";
 import { queryScoreRows } from "@/lib/score-read-model";
+import { readPackageSchedule } from "@/lib/package-schedule";
 import { addDateDays, getShanghaiDate, selectCurrentWeek } from "@/lib/shanghai-date";
 import type { MemberRow, PackageAssignmentSnapshot, PackageDayStatus, ScoreChangeEvent, ScoreRow, ScoreWeek, TrendPoint } from "@/lib/types";
 
@@ -40,9 +41,15 @@ export function getScoreRows(weekId: number, activeOnly = false): ScoreRow[] {
 }
 
 export function getPackagePlanRows(weekId: number, activeOnly = true): ScoreRow[] {
-  // 排包必须始终基于本期原始扣包数生成完整且稳定的8天名单。
-  // 实际执行记录只用于结算与顺延；若从这里减掉，后续日期会重排并产生重复人选。
+  // 保留本期登记总数，不在数据查询层减已执行次数。
+  // 实际发包安排统一走 getPackageSchedule，由冻结前缀保护已走过的轮次。
   return getScoreRows(weekId, activeOnly);
+}
+
+export function getPackageSchedule(weekId: number) {
+  const week = getWeekById(weekId);
+  if (!week) throw new Error("统计周不存在");
+  return readPackageSchedule(getDb(), week.id, week.eventDate, { deductionRows: getPackageDeductionRows(week.id) });
 }
 
 export function getLeaderboardRows(week: ScoreWeek): ScoreRow[] {
