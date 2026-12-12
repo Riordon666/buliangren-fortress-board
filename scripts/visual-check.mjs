@@ -328,6 +328,7 @@ async function checkApp(page, phone, fixture) {
     assert.equal(await nav.locator("a, button").count(), 4);
     const more = nav.getByRole("button", { name: "更多", exact: true });
     const menu = page.locator("dialog.mobile-more-backdrop[open]");
+    assert.equal(await more.evaluate(el => el.classList.contains("active")), false);
     await more.click();
     await menu.waitFor();
     assert.ok((await menu.boundingBox()).width <= page.viewportSize().width);
@@ -337,7 +338,19 @@ async function checkApp(page, phone, fixture) {
     await more.click();
     await page.getByRole("button", { name: "关闭更多菜单" }).click();
     await menu.waitFor({ state: "hidden" });
+    await more.click();
+  } else {
+    assert.equal(await page.locator(".sidebar-nav a.active").getAttribute("href"), "/home");
   }
+  const navigation = phone ? page.getByRole("dialog", { name: "更多功能" }) : page.getByRole("navigation", { name: "主导航", exact: true });
+  const library = navigation.getByRole("link", { name: "木叶资料卷轴", exact: true });
+  assert.equal(await library.getAttribute("href"), "/");
+  assert.equal(await library.evaluate(el => el.classList.contains("active")), false);
+  await library.click();
+  await page.waitForURL(origin + "/");
+  const publicNav = page.getByRole("navigation", { name: "公开导航" });
+  assert.equal(await publicNav.getByRole("link", { name: "饰品资料" }).getAttribute("href"), "/accessories");
+  assert.equal(await publicNav.getByRole("link", { name: "木叶快报" }).getAttribute("href"), "/news");
   await checkScores(page, size, fixture);
   await checkPackages(page, phone, size, fixture);
   await checkReports(page, size);
