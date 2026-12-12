@@ -1,0 +1,13 @@
+{
+  "name": "火影手游资料库 · 不良人要塞战报",
+  "short_name": "不良人要塞",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "display": "browser",
+  "theme_color": "#253b2e",
+  "background_color": "#fbf6ea",
+  "icons": [
+    { "src": "/assets/shinobi-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/assets/shinobi-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}

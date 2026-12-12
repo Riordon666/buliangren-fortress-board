@@ -122,9 +122,29 @@ async function signIn(page, username, expected = "/home") {
   await page.waitForURL(url => url.pathname === expected, { waitUntil: "load" });
 }
 
+async function checkSiteIcons(page) {
+  const icons = await page.evaluate(async () => {
+    const links = [...document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]')];
+    const manifest = await fetch(document.querySelector('link[rel="manifest"]').href).then(r => r.json());
+    const urls = [...links.map(link => link.href), ...manifest.icons.map(icon => icon.src)];
+    return Promise.all(urls.map(async url => {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      return [new URL(image.src).pathname, image.naturalWidth, image.naturalHeight];
+    }));
+  });
+  for (const [path, size] of [["/favicon.ico", null], ["/icon.svg", null], ["/apple-icon.png", 180],
+    ["/assets/shinobi-192.png", 192], ["/assets/shinobi-512.png", 512]]) {
+    assert.ok(icons.some(([src, w, h]) => src === path && w === h && w > 0 && (!size || size === w)),
+      "图标缺失或尺寸不符：" + path + " " + JSON.stringify(icons));
+  }
+}
+
 async function checkPublic(page, phone) {
   const size = phone ? "mobile" : "desktop";
   await go(page, "/");
+  await checkSiteIcons(page);
   await page.getByRole("heading", { name: "火影手游资料库" }).waitFor();
   await page.getByRole("navigation", { name: "公开导航" }).waitFor();
   assert.equal(await page.getByRole("link", { name: "组织登录" }).getAttribute("href"), "/login");
@@ -153,6 +173,7 @@ async function checkPublic(page, phone) {
   await page.locator(".enhancement-antimagic-result strong").filter({ hasText: phone ? "云迹" : "祈愿" }).waitFor();
   assert.equal(await page.locator(".enhancement-basic-table tbody tr").count(), 14);
   await go(page, "/login");
+  await checkSiteIcons(page);
   await page.getByText("欢迎归队").waitFor();
   assert.equal(await page.getByText(/初始密码|默认密码/).count(), 0);
   for (const width of phone ? [360, 390] : [901, 1024, 1280, 1920, 2560, 1440]) {
