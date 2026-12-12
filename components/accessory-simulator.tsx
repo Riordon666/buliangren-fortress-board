@@ -35,13 +35,13 @@ function csvCell(value: string | number | null) {
   return `"${String(value === null ? "待核实" : value).replaceAll('"', '""')}"`;
 }
 
-export function AccessorySimulator() {
-  const [selectedId, setSelectedId] = useState("cloud-trace");
+export function AccessorySimulator({ initialSeries = "cloud-trace" }: { initialSeries?: string }) {
+  const [selectedId, setSelectedId] = useState(initialSeries);
   const [keyword, setKeyword] = useState("");
   const [from, setFrom] = useState(0);
   const [to, setTo] = useState(20);
   const [view, setView] = useState<TableView>("step");
-  const [variantId, setVariantId] = useState("");
+  const [variantId, setVariantId] = useState(ENHANCEMENT_TABLES.find(item => item.seriesId === initialSeries)?.variants?.[0]?.id ?? "");
   const series = ACCESSORY_SERIES.find((item) => item.id === selectedId) ?? ACCESSORY_SERIES[0];
   const baseTable: (typeof ENHANCEMENT_TABLES[number] & { variants?: EnhancementVariant[] }) | undefined = ENHANCEMENT_TABLES.find((item) => item.seriesId === series.id);
   const variant = baseTable?.variants?.find((item) => item.id === variantId);
@@ -63,6 +63,7 @@ export function AccessorySimulator() {
   const protectionCoverage = table?.rows.filter((row) => row.level > 0 && row.dismantle.protection !== null).length ?? 0;
 
   function selectSeries(id: string) {
+    if (id === selectedId) return;
     const next = ENHANCEMENT_TABLES.find((item) => item.seriesId === id);
     const limit = next?.maxLevel ?? ACCESSORY_SERIES.find((item) => item.id === id)?.maxEnhance ?? 0;
     setSelectedId(id);
@@ -85,6 +86,7 @@ export function AccessorySimulator() {
     if (!table) return;
     const records: (string | number | null)[][] = [
       [`${tableLabel}饰品强化与分解`, table.scope],
+      ["查询区间", `+${from} 至 +${to}`],
       ["资料核对日期", ENHANCEMENT_REVIEWED_AT],
       ["口径", "单级强化为上一级到本级；累计为各级强化一次的合计，裸强失败重试另计；分解返还为来源表所列当前等级返还"],
       ["强化等级", "单级秘术之尘", "单级秘术之星", "单级保护符", "累计秘术之尘", "累计秘术之星", "累计保护符", "分解秘术之尘", "分解秘术之星", "分解保护符"],
@@ -106,6 +108,11 @@ export function AccessorySimulator() {
 
   return <section className="enhancement-workbench" aria-label="饰品强化与分解查询">
     <aside className="enhancement-series public-panel">
+      <label className="compact-series">全部 {ACCESSORY_SERIES.length} 系列
+        <select aria-label="选择饰品系列" value={selectedId} onChange={e => selectSeries(e.target.value)}>
+          {[...ACCESSORY_SERIES].reverse().map(item => <option key={item.id} value={item.id}>{item.name} · {item.equipLevel} 级</option>)}
+        </select>
+      </label>
       <div className="enhancement-sidebar-heading"><span className="eyebrow"><Layers3 size={15} /> SERIES ARCHIVE</span><h2>选择饰品系列 <span>{ACCESSORY_SERIES.length}</span></h2></div>
       <label className="enhancement-series-search"><Search size={17} aria-hidden="true" /><input value={keyword} onChange={(event) => setKeyword(event.target.value)} placeholder="搜索名称 / 等级" aria-label="搜索饰品系列或穿戴等级" /></label>
       <div className="enhancement-series-groups">{TIERS.map((tier) => {

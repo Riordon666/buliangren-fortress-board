@@ -14,8 +14,8 @@ export function MemberHistoryChart({ trend }: { trend: TrendPoint[] }) {
           <YAxis yAxisId="score" axisLine={false} tickLine={false} tick={{ fill: "#766c5c", fontSize: 14 }} />
           <YAxis yAxisId="rank" orientation="right" reversed domain={[1, "dataMax + 2"]} allowDecimals={false} axisLine={false} tickLine={false} tick={{ fill: "#766c5c", fontSize: 14 }} />
           <Tooltip contentStyle={{ borderRadius: 12, border: "1px solid rgba(80,66,44,.15)", background: "#fffaf0", fontSize: 14 }} />
-          <Line yAxisId="score" type="monotone" dataKey="score" name="分数" stroke="#df642f" strokeWidth={3} dot={{ r: 4, fill: "#df642f" }} />
-          <Line yAxisId="rank" type="monotone" dataKey="rank" name="排名" stroke="#315846" strokeWidth={2} strokeDasharray="5 4" dot={{ r: 3, fill: "#315846" }} />
+          <Line yAxisId="score" type="linear" dataKey="score" name="分数" stroke="#bf4c23" strokeWidth={3} dot={{ r: 4, fill: "#bf4c23" }} isAnimationActive={false} />
+          <Line yAxisId="rank" type="linear" dataKey="rank" name="排名" stroke="#315846" strokeWidth={2} strokeDasharray="5 4" dot={{ r: 3, fill: "#315846" }} isAnimationActive={false} />
         </LineChart>
       </ResponsiveContainer>
     </div>

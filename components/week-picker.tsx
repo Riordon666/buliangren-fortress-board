@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { CalendarDays, Check, ChevronDown } from "lucide-react";
 import type { ScoreWeek } from "@/lib/types";
 
+const statusLabel = { draft: "草稿", locked: "已锁定", published: "已发布" };
+
 export function WeekPicker({ weeks, selectedId, basePath = "/scores" }: { weeks: ScoreWeek[]; selectedId: number; basePath?: string }) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
@@ -39,7 +41,7 @@ export function WeekPicker({ weeks, selectedId, basePath = "/scores" }: { weeks:
         <span className="week-calendar"><CalendarDays size={17} /></span>
         <span className="week-button-copy">
           <strong>{selectedWeek?.title || "选择统计周"}</strong>
-          {selectedWeek && <small>{selectedWeek.eventDate}</small>}
+          {selectedWeek && <small>{selectedWeek.eventDate} · {statusLabel[selectedWeek.status]}</small>}
         </span>
         <ChevronDown className={open ? "open" : ""} size={15} />
       </button>
@@ -57,10 +59,12 @@ export function WeekPicker({ weeks, selectedId, basePath = "/scores" }: { weeks:
                 className={active ? "active" : ""}
                 onClick={() => {
                   setOpen(false);
-                  if (!active) router.push(`${basePath}?week=${week.id}`);
+                  const url = new URL(basePath, window.location.origin);
+                  url.searchParams.set("week", String(week.id));
+                  if (!active) router.push(url.pathname + url.search);
                 }}
               >
-                <span><strong>{week.title}</strong><small>{week.eventDate}</small></span>
+                <span><strong>{week.title}</strong><small>{week.eventDate} · {statusLabel[week.status]}</small></span>
                 {active && <Check size={16} />}
               </button>
             );

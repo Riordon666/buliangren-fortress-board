@@ -1,15 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
-import { FORCE_PASSWORD_COOKIE } from "@/lib/constants";
+import { dashboardPath } from "@/lib/return-path";
 
 export function proxy(request: NextRequest) {
-  const mustChange = request.cookies.get(FORCE_PASSWORD_COOKIE)?.value === "1";
-  const protectedPages = ["/home", "/scores", "/packages", "/reports", "/compare", "/admin"];
-  if (mustChange && protectedPages.some((pathname) => request.nextUrl.pathname.startsWith(pathname))) {
-    return NextResponse.redirect(new URL("/profile?required=1", request.url));
-  }
-  return NextResponse.next();
+  const headers = new Headers(request.headers);
+  const { pathname, search } = request.nextUrl;
+  headers.set("x-fortress-page", dashboardPath(pathname + search));
+  // Authorization and mandatory password checks use the session in lib/auth.
+  return NextResponse.next({ request: { headers } });
 }
 
 export const config = {
-  matcher: ["/home/:path*", "/scores/:path*", "/packages/:path*", "/reports/:path*", "/compare/:path*", "/admin/:path*"]
+  matcher: ["/home/:path*", "/scores/:path*", "/packages/:path*", "/reports/:path*", "/compare/:path*", "/admin/:path*", "/profile/:path*"]
 };

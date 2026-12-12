@@ -112,19 +112,13 @@ export function AvatarForm({ name, avatarUrl }: { name: string; avatarUrl: strin
   );
 }
 
-export function PasswordForm({ required }: { required: boolean }) {
+export function PasswordForm({ required, next }: { required: boolean; next?: string }) {
   const [state, action, pending] = useActionState(changePasswordAction, initialState);
   const [showPassword, setShowPassword] = useState(false);
 
-  useEffect(() => {
-    if (state.success) {
-      const timer = window.setTimeout(() => window.location.assign("/login?changed=1"), 1400);
-      return () => window.clearTimeout(timer);
-    }
-  }, [state.success]);
-
   return (
     <form action={action} className="profile-form password-form">
+      <input type="hidden" name="next" value={next ?? ""} />
       <div className="form-title">
         <span className="section-icon"><KeyRound size={19} /></span>
         <div><h3>{required ? "首次登录，请设置新密码" : "修改通行口令"}</h3><p>新密码至少 8 位，修改后需要重新登录。</p></div>

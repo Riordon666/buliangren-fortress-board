@@ -1,73 +1,176 @@
 import Link from "next/link";
-import { ArrowRight, Award, CalendarClock, CheckCircle2, Gauge, Gift, Sparkles, Target, TrendingUp } from "lucide-react";
+import { ArrowRight, Award, CalendarDays, ChevronRight, Gift, ShieldCheck, TrendingUp } from "lucide-react";
 import { requireReadyUser } from "@/lib/auth";
 import { Avatar } from "@/components/avatar";
-import { getActivePackageWeeks, getCurrentWeek, getMemberTrend, getPackageDayStatuses, getPackagePlanRows, getPackageSchedule, getShanghaiDate } from "@/lib/data";
+import {
+  getCurrentWeek, getMemberTrend, getPackageDayStatuses, getPackageDeductionApplications,
+  getPackagePlanRows, getPackageSchedule, getScoreOverview, getShanghaiDate
+} from "@/lib/data";
+import { dayStatus, packageUrl, periodLabel, personalPlan, remainingPlanReason, rosterDay } from "@/lib/daily";
+import { getDailyCycles } from "@/lib/daily-cycles";
 import { getAchievements } from "@/lib/insights";
-import { getPackageRoundsByMember } from "@/lib/package-plan";
+import { addDateDays } from "@/lib/shanghai-date";
+import { FIRST_ROUND_MIN_SCORE, LATER_ROUND_MIN_SCORE } from "@/lib/package-plan";
 
 export const metadata = { title: "我的作战室" };
 
+function shortDate(date: string) {
+  return date.slice(5).replace("-", "/");
+}
+
 export default async function HomePage() {
   const user = await requireReadyUser();
-  const isGuest = user.accountType === "guest";
-  const week = getCurrentWeek();
-  if (!week) return <div className="empty-state">还没有创建统计周。</div>;
+  const guest = user.accountType === "guest";
+  const today = getShanghaiDate();
+  const week = getCurrentWeek(today);
+  if (!week) return <div className="empty-state">还没有已发布的统计周。</div>;
   const rows = getPackagePlanRows(week.id);
   const current = rows.find((row) => row.userId === user.id);
   const plan = getPackageSchedule(week.id);
-  const displayedPlanDays = plan.days;
-  const trend = getMemberTrend(user.id);
-  const previous = trend.at(-2);
-  const scoreDelta = current && previous ? current.score - previous.score : null;
-  const rounds = getPackageRoundsByMember(displayedPlanDays.flatMap((day) => day.assignments)).get(user.id) || [];
-  const achievements = getAchievements(current, trend, rounds);
-  const today = getShanghaiDate();
-  const todayCycles = getActivePackageWeeks(today).map((cycle) => {
-    const cyclePlan = cycle.id === week.id ? plan : getPackageSchedule(cycle.id);
-    const day = cyclePlan.days.find((item) => item.date === today)!;
-    const status = getPackageDayStatuses(cycle.id).find((item) => item.dayIndex === day.dayIndex);
-    return { cycle, day, status, assignment: day.assignments.find((item) => item.member.userId === user.id) };
-  });
-  const todayAssignment = todayCycles.find((cycle) => cycle.cycle.id === week.id)?.assignment;
-  const nextAssignment = displayedPlanDays.flatMap((day) => day.assignments.map((assignment) => ({ day, assignment })))
-    .find((item) => item.assignment.member.userId === user.id && item.day.date >= today);
-  const target = isGuest ? null : !current || current.score < 40 ? 40 : current.score < 60 ? 60 : null;
-  const progress = target && current ? Math.min(100, Math.round(current.score / target * 100)) : 100;
+  const statuses = getPackageDayStatuses(week.id);
+  const days = plan.days.map((day) => rosterDay(day, statuses.find((item) => item.dayIndex === day.dayIndex)));
+  const cycles = getDailyCycles(today, week, days);
+  const todayCount = cycles.flatMap(({ day }) => day.seats.filter((seat) => seat.userId === user.id)).length;
+
+  const deliveries = (
+    <article className="panel brief-delivery">
+      <div className="brief-title">
+        <h2><Gift size={21} />{guest ? "今日发包" : "今日发包提醒"}</h2>
+        <Link className="text-link" href="/packages">完整名单 <ArrowRight size={16} /></Link>
+      </div>
+      {!cycles.length && <p>今天不在已发布的发包周期内。</p>}
+      {cycles.map(({ day, week: cycle }) => {
+        const seats = day.seats.filter((seat) => seat.userId === user.id);
+        return (
+          <Link className={`brief-batch${seats.length ? " mine" : ""}`} key={cycle.id} href={packageUrl(cycle.id, today)}>
+            <div>
+              <strong>{cycles.length > 1 ? `${periodLabel(day.dayIndex)} · ${shortDate(cycle.eventDate)}` : `${shortDate(today)} · 第 ${day.dayIndex + 1} 天`}</strong>
+              <span>{dayStatus(day, today)} <ChevronRight size={16} /></span>
+            </div>
+            {day.seats.length > 0 && <p>{guest ? day.seats.map((seat) => seat.displayName).join("、") :
+              seats.length ? seats.map((seat) => `你在第 ${seat.position} 位 · 第 ${seat.round} 轮`).join("；") : "本批没有排到你"}</p>}
+          </Link>
+        );
+      })}
+    </article>
+  );
+
+  if (guest) {
+    const overview = getScoreOverview(rows);
+    return (
+      <div className="page-stack home-page brief">
+        <header className="page-hero">
+          <div><h1>不良人 · 组织战况</h1><p>{week.title} · 游客只读</p></div>
+        </header>
+        <div className="brief-layout">
+          {deliveries}
+          <article className="panel brief-summary">
+            <div className="brief-title"><h2>本期战绩</h2><Link className="text-link" href="/scores">排行榜 <ArrowRight size={16} /></Link></div>
+            <dl className="brief-metrics">
+              <div><dt>组织总分</dt><dd>{overview.totalScore}</dd></div>
+              <div><dt>参战组员</dt><dd>{overview.participants}</dd></div>
+              <div><dt>最高分</dt><dd>{overview.topScore}</dd></div>
+            </dl>
+            <p>首轮达标 {plan.firstRoundEligible} 人 · 后续达标 {plan.laterRoundEligible} 人</p>
+          </article>
+        </div>
+        <nav className="brief-links" aria-label="组织资料">
+          <Link href="/reports">本周战报 <ArrowRight size={17} /></Link>
+          <Link href="/compare">成员对比 <ArrowRight size={17} /></Link>
+          <Link href="/accessories">饰品资料 <ArrowRight size={17} /></Link>
+        </nav>
+      </div>
+    );
+  }
+
+  const { calendar, next, upcomingSkips, seats } = personalPlan(days, plan.deductionSkips, user.id, today);
+  const ended = days.at(-1)!.date < today;
+  const trend = getMemberTrend(user.id).filter((point) => point.eventDate <= week.eventDate);
+  const previous = trend.findLast((point) => point.eventDate < week.eventDate);
+  const delta = previous && current ? current.score - previous.score : null;
+  const previousLabel = previous?.eventDate === addDateDays(week.eventDate, -7) ? "较上周" : "较上次";
+  const higher = current && rows.findLast((row) => row.score > current.score);
+  const achievements = getAchievements(current, trend, seats.map((seat) => seat.round));
+  const applied = getPackageDeductionApplications(week.id).find((item) => item.userId === user.id)?.amount ?? 0;
+  const outstanding = Math.max(0, (current?.packageDeductions ?? 0) - applied);
+  const firstSkip = upcomingSkips[0];
+  const upcomingCount = upcomingSkips.reduce((sum, item) => sum + item.skipped.length, 0);
+  const recent = trend.slice(-4);
+  const maxScore = Math.max(1, ...recent.map((point) => point.score));
+  const target = !current ? null : current.score < FIRST_ROUND_MIN_SCORE ? FIRST_ROUND_MIN_SCORE :
+    current.score < LATER_ROUND_MIN_SCORE ? LATER_ROUND_MIN_SCORE : null;
 
   return (
-    <div className="page-stack home-page">
+    <div className="page-stack home-page brief">
       <header className="page-hero home-hero">
-        <div><span className="eyebrow"><Sparkles size={13} /> MY WAR ROOM</span><h1>{user.displayName}，<span className="home-greeting">今日作战简报</span></h1><p>{isGuest ? `${week.title} · 当前为游客浏览模式，不参与积分排名和发包。` : `${week.title} · 你的分数、排名和发包安排都在这里。`}</p></div>
-        <Avatar name={user.displayName} src={user.avatarUrl} size={72} />
+        <div>
+          <p>{user.displayName} · {week.title}</p>
+          <h1>{todayCount ? `今天有你的包${todayCount > 1 ? ` · ${todayCount} 席` : ""}` :
+            !cycles.length ? "今天没有发包安排" : "今天没有排到你"}</h1>
+        </div>
+        <Avatar name={user.displayName} src={user.avatarUrl} size={58} />
       </header>
-
-      <section className="home-focus-grid">
-        <article className="panel today-package-panel">
-          <div className="panel-heading"><div><span className="eyebrow">TODAY PACKAGE</span><h2>今日发包提醒</h2></div>{todayCycles.length === 1 && <span className={`send-status ${todayCycles[0].status ? "sent" : "pending"}`}>{todayCycles[0].status ? "已发包" : "暂未发包"}</span>}</div>
-          {todayCycles.length > 1 && <div className="home-overlap-list">{todayCycles.map((item) => <Link key={item.cycle.id} href={`/packages?week=${item.cycle.id}#today-package`}><strong>{item.cycle.title}</strong><span>{item.status ? "已发包" : "暂未发包"} · {item.assignment ? `你在第${item.assignment.position}位` : "今日名单无你"}</span></Link>)}</div>}
-          {!todayCycles.length ? <div className="compact-empty">今天不在已发布统计周的8天发包周期内。</div> : todayCycles.length === 1 && todayAssignment ? (
-            <div className="today-personal-assignment"><CheckCircle2 size={32} /><div><strong>今天有你的包</strong><span>第 {todayAssignment.round} 轮 · 今日第 {todayAssignment.position} 位</span></div></div>
-          ) : todayCycles.length === 1 ? <div className="compact-empty">{isGuest ? "游客账号不参与发包，可进入发包安排查看今日完整名单。" : <>今天的名单里没有你。{nextAssignment ? `下次安排在 ${nextAssignment.day.date}（第 ${nextAssignment.assignment.round} 轮）。` : "本期暂无后续安排。"}</>}</div> : null}
-          <Link className="text-link" href="/packages#today-package">查看今天完整名单 <ArrowRight size={15} /></Link>
+      <div className="brief-layout">
+        <article className="panel brief-summary">
+          <dl className="brief-metrics">
+            <div><dt>本期分数</dt><dd>{current?.score ?? "—"}</dd>
+              <small>{delta == null ? "暂无对比" : `${previousLabel} ${delta > 0 ? "+" : ""}${delta}`}</small></div>
+            <div><dt>当前排名</dt><dd>{current && rows.some(row => row.score > 0) ? `#${current.rank}` : "—"}</dd><small>共 {rows.length} 人</small></div>
+            <div><dt>本期席位</dt><dd>{seats.length}</dd><small>已确认 {calendar.filter(({ day }) => day.source).reduce((n, item) => n + item.seats.length, 0)} 席</small></div>
+          </dl>
+          {next ? <Link className="brief-next" href={packageUrl(week.id, next.day.date)}>
+            <span>下次预计</span>
+            <strong>{next.day.date === addDateDays(today, 1) ? "明天" : shortDate(next.day.date)} · 第 {next.seats[0].round} 轮 · 第 {next.seats[0].position} 位</strong>
+            <ChevronRight size={18} />
+          </Link> : <p className="brief-next">{remainingPlanReason(current, seats.length, ended, !!firstSkip)}</p>}
         </article>
-
-        <article className="panel target-panel">
-          <div className="panel-heading"><div><span className="eyebrow">NEXT TARGET</span><h2>下一目标</h2></div><Target size={25} /></div>
-          {isGuest ? <div className="guest-mode-note"><strong>游客浏览模式</strong><span>你可以查看全组积分、战报和发包状态，但不会出现在排名与发包名单中。</span></div> : target ? <><strong className="target-copy">距离 {target} 分线还差 <b>{Math.max(0, target - (current?.score || 0))}</b> 分</strong><div className="target-progress"><i style={{ width: `${progress}%` }} /></div><small>{target === 40 ? "达到第一轮发包资格" : "达到第二轮起发包资格"}</small></> : <><strong className="target-copy">已达到后续轮次资格线</strong><div className="target-progress"><i style={{ width: "100%" }} /></div><small>保持活跃，继续冲击更高排名。</small></>}
-        </article>
+        {deliveries}
+      </div>
+      <section className="panel brief-schedule">
+        <div className="brief-title">
+          <h2><CalendarDays size={21} />我的发包日历</h2>
+          <Link className="text-link" href="/packages">查看排期 <ArrowRight size={16} /></Link>
+        </div>
+        <div className="brief-days">
+          {calendar.map(({ day, seats: mine, skipped }) => (
+            <Link key={day.date} href={packageUrl(week.id, day.date)} aria-current={day.date === today ? "date" : undefined}
+              className={mine.length ? "has-seat" : ""}>
+              <span>{day.date === today ? "今天" : day.weekday.replace("星期", "周")}</span>
+              <b>{shortDate(day.date)}</b>
+              <small>{mine.length ? `${day.source ? "已确认" : day.date >= today ? "预计" : "排期"}${mine.length}` : skipped.length ? "" : "—"}</small>
+              {!!skipped.length && <em>{day.source ? "已扣" : day.date >= today ? "预计扣" : "计划扣"}{skipped.length}</em>}
+            </Link>
+          ))}
+        </div>
+        <div className="brief-balance">
+          <b><ShieldCheck size={18} />{ended ? "本期已结束" : `本期待扣 ${outstanding} 次`}</b>
+          <p>本期已扣 {applied} 次{firstSkip && ` · 首次预计 ${shortDate(firstSkip.day.date)} 第 ${firstSkip.skipped[0].round} 轮`}
+            {!ended && outstanding > upcomingCount && ` · ${outstanding - upcomingCount} 次尚未排入，未执行将顺延`}
+            {current && current.packageDeductionPending > 0 && ` · 另有 ${current.packageDeductionPending} 次待分配`}</p>
+        </div>
       </section>
-
-      <section className="stat-grid home-stats">
-        <article className="stat-card orange"><span className="stat-icon"><Gauge size={20} /></span><div><small>{isGuest ? "账号身份" : "本周分数"}</small><strong>{isGuest ? "游客" : current?.score ?? 0}</strong><span>{isGuest ? "不计入组织积分" : scoreDelta == null ? "等待更多周次对比" : `${scoreDelta >= 0 ? "+" : ""}${scoreDelta} 较上周`}</span></div></article>
-        <article className="stat-card green"><span className="stat-icon"><TrendingUp size={20} /></span><div><small>当前排名</small><strong>{current ? `#${current.rank}` : "—"}</strong><span>共 {rows.length} 名成员</span></div></article>
-        <article className="stat-card gold"><span className="stat-icon"><Gift size={20} /></span><div><small>可获轮次</small><strong>{rounds.length}</strong><span>{rounds.length ? rounds.map((round) => `第${round}轮`).join(" · ") : "本期暂未排到"}</span></div></article>
-        <article className="stat-card ink"><span className="stat-icon"><Award size={20} /></span><div><small>本期徽章</small><strong>{achievements.length}</strong><span>{achievements[0]?.label || "继续积累战绩"}</span></div></article>
-      </section>
-
+      <div className="brief-layout">
+        <section className="panel brief-target">
+          <div className="brief-title"><h2>下一目标</h2><Link className="text-link" href="/scores">完整排名 <ArrowRight size={16} /></Link></div>
+          <strong>{higher && current ? `距上一名还差 ${higher.score - current.score} 分` :
+            current?.score ? "本期排名第一" : "等待有效战绩"}</strong>
+          <p>{target && current ? `距${target === FIRST_ROUND_MIN_SCORE ? "首轮" : "后续轮次"}资格还差 ${target - current.score} 分` :
+            current ? "已达后续轮次资格线，实际席位以排期为准。" : "本期尚未录入你的成绩。"}</p>
+        </section>
+        <section className="panel brief-trend">
+          <div className="brief-title"><h2><TrendingUp size={21} />近期战绩</h2><Link className="text-link" href="/profile">全部 <ArrowRight size={16} /></Link></div>
+          {recent.length ? <div className="brief-bars">{recent.map((point) =>
+            <Link key={point.weekId} href={`/scores?week=${point.weekId}`}>
+              <b>{point.score}</b><i style={{ height: Math.max(2, point.score / maxScore * 40) }} /><span>{shortDate(point.eventDate)}</span>
+            </Link>
+          )}</div> : <p>暂无历史战绩。</p>}
+        </section>
+      </div>
       <section className="panel achievement-panel">
-        <div className="panel-heading"><div><span className="eyebrow">ACHIEVEMENTS</span><h2>本期成就</h2></div><Link className="text-link" href="/profile">查看历史 <ArrowRight size={15} /></Link></div>
-        {achievements.length ? <div className="achievement-grid">{achievements.map((item) => <article key={item.id} className={`achievement ${item.tone}`}><Award size={22} /><div><strong>{item.label}</strong><span>{item.description}</span></div></article>)}</div> : <div className="compact-empty"><CalendarClock size={18} />{isGuest ? "游客账号不参与个人战绩与徽章统计。" : "本期继续积累战绩，达到 40 分即可解锁第一枚资格徽章。"}</div>}
+        <div className="brief-title"><h2><Award size={21} />本期成就</h2><Link className="text-link" href="/profile">查看历史 <ArrowRight size={15} /></Link></div>
+        {achievements.length ? <div className="achievement-grid">{achievements.map((item) =>
+          <article key={item.id} className={`achievement ${item.tone}`}><Award size={22} /><div><strong>{item.label}</strong><span>{item.description}</span></div></article>
+        )}</div> : <p>暂无本期徽章。</p>}
       </section>
     </div>
   );

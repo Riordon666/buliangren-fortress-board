@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { cache } from "react";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
+import { withReturnPath } from "@/lib/return-path";
 import { redirect } from "next/navigation";
 import { FORCE_PASSWORD_COOKIE, SESSION_TTL_DAYS } from "@/lib/constants";
 import { getDb } from "@/lib/db";
@@ -138,19 +139,18 @@ export const getSessionUser = cache(async (): Promise<SessionUser | null> => {
 
 export async function requireUser() {
   const user = await getSessionUser();
-  if (!user) redirect("/login");
+  if (!user) redirect(withReturnPath("/login", (await headers()).get("x-fortress-page")));
   return user;
 }
 
 export async function requireReadyUser() {
   const user = await requireUser();
-  if (user.accountType !== "guest" && user.mustChangePassword) redirect("/profile?required=1");
+  if (user.mustChangePassword) redirect(withReturnPath("/profile?required=1", (await headers()).get("x-fortress-page")));
   return user;
 }
 
 export async function requireAdmin() {
-  const user = await requireUser();
-  if (user.accountType !== "guest" && user.mustChangePassword) redirect("/profile?required=1");
+  const user = await requireReadyUser();
   if (user.accountType !== "member" || user.role !== "admin") redirect("/scores");
   return user;
 }

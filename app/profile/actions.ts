@@ -4,11 +4,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import sharp from "sharp";
-import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { destroyCurrentSession, requireUser, revokeUserSessions, writeAuditLog } from "@/lib/auth";
-import { FORCE_PASSWORD_COOKIE } from "@/lib/constants";
+import { withReturnPath } from "@/lib/return-path";
 import { getDb } from "@/lib/db";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { uploadDirectory } from "@/lib/storage-paths";
@@ -53,14 +53,14 @@ export async function changePasswordAction(_state: FormState, formData: FormData
   writeAuditLog(user.id, "修改本人密码", user.id);
   revokeUserSessions(user.id);
 
-  const cookieStore = await cookies();
-  cookieStore.delete(FORCE_PASSWORD_COOKIE);
   await destroyCurrentSession();
-  return { success: "密码已修改。为确保安全，请使用新密码重新登录。" };
+  redirect(withReturnPath("/login?changed=1", formData.get("next")));
 }
 
 export async function updateAvatarAction(_state: FormState, formData: FormData): Promise<FormState> {
   const user = await requireUser();
+  if (user.accountType === "guest") return { error: "共享游客账号不能修改头像。" };
+  if (user.mustChangePassword) return { error: "请先修改初始密码。" };
   const file = formData.get("avatar");
   if (!(file instanceof File) || file.size === 0) return { error: "请选择头像图片。" };
   if (file.size > 2 * 1024 * 1024) return { error: "头像不能超过 2MB。" };
@@ -82,8 +82,14 @@ export async function updateAvatarAction(_state: FormState, formData: FormData):
       .toFile(path.join(uploadDir, filename));
 
     const avatarUrl = `/api/avatars/${filename}`;
-    getDb().prepare("UPDATE users SET avatar_url = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-      .run(avatarUrl, user.id);
+    const saved = getDb().prepare(`
+      UPDATE users SET avatar_url = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND account_type = 'member' AND deleted_at IS NULL AND is_active = 1
+    `).run(avatarUrl, user.id);
+    if (!saved.changes) {
+      await fs.unlink(path.join(uploadDir, filename));
+      return { error: "账号状态已变化，请重新登录。" };
+    }
     const previousFilename = previous.avatarUrl?.match(/^\/api\/avatars\/(\d+-[a-f0-9]{16}\.webp)$/)?.[1];
     if (previousFilename && previousFilename !== filename) {
       await fs.unlink(path.join(uploadDir, previousFilename)).catch((error: NodeJS.ErrnoException) => {

@@ -20,11 +20,9 @@ export async function GET(_request: Request, context: { params: Promise<{ weekId
   if (week.status === "draft" && user.role !== "admin") return new Response("Not found", { status: 404 });
   const rows = getLeaderboardRows(week);
   const statuses = getPackageDayStatuses(week.id);
-  const signature = createHash("sha256").update(JSON.stringify({
-    title: week.title,
-    rows: rows.map((row) => [row.userId, row.score, row.rank]),
-    statuses: statuses.map((status) => [status.dayIndex, status.sentAt])
-  })).digest("hex").slice(0, 16);
+  const svg = buildWeeklyReportSvg({ week, rows, sentDays: statuses.length });
+  // Include display names, draft banner, tied places and the template itself in the key.
+  const signature = createHash("sha256").update(svg).digest("hex").slice(0, 16);
   const cacheDir = reportCacheDirectory();
   const cachePath = path.join(cacheDir, `week-${week.id}-${signature}.png`);
   let png: Buffer;
@@ -32,7 +30,6 @@ export async function GET(_request: Request, context: { params: Promise<{ weekId
     png = await fs.readFile(cachePath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    const svg = buildWeeklyReportSvg({ week, rows, sentDays: statuses.length });
     png = await sharp(Buffer.from(svg)).png({ compressionLevel: 7 }).toBuffer();
     await fs.mkdir(cacheDir, { recursive: true });
     await fs.writeFile(cachePath, png);
@@ -43,7 +40,7 @@ export async function GET(_request: Request, context: { params: Promise<{ weekId
     headers: {
       "Content-Type": "image/png",
       "Content-Disposition": `attachment; filename="fortress-report-${week.eventDate}.png"`,
-      "Cache-Control": "private, max-age=300"
+      "Cache-Control": "private, no-store"
     }
   });
 }

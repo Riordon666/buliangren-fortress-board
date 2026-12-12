@@ -1,4 +1,4 @@
-import { Database, Search } from "lucide-react";
+import { ACCESSORY_SERIES } from "@/lib/accessory-data";
 import { AccessoryDatabase } from "@/components/accessory-database";
 
 export const metadata = {
@@ -6,12 +6,14 @@ export const metadata = {
   description: "查询火影忍者手游各系列饰品逐级强化消耗、分解材料与保护符返还，选择等级区间计算材料合计，支持导出查阅。"
 };
 
-export default function AccessoriesPage() {
+export default async function AccessoriesPage({ searchParams }: { searchParams: Promise<{ series?: string; view?: string }> }) {
+  const { series, view } = await searchParams;
+  const initialSeries = ACCESSORY_SERIES.find(item => item.id === series)?.id ?? "cloud-trace";
+  const magic = view === "magic";
   return <div className="public-data-page enhancement-page">
     <header className="public-page-hero enhancement-page-hero">
-      <div><span className="eyebrow"><Database size={15} /> ACCESSORY WORKSHOP</span><h1>饰品强化与分解</h1><p>升一级要多少，拆下来返多少。按系列、按等级，查清每一份材料。</p></div>
-      <span className="public-page-badge"><Search size={18} /> 免费查表 · 无需登录</span>
+      <div><h1>{magic ? "按抗魔值反查" : "饰品强化与分解"}</h1></div>
     </header>
-    <AccessoryDatabase />
+    <AccessoryDatabase key={initialSeries + String(magic)} initialSeries={initialSeries} magic={magic} />
   </div>;
 }

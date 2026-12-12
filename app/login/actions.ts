@@ -3,6 +3,7 @@
 import { headers } from "next/headers";
 import { z } from "zod";
 import { authenticate } from "@/lib/auth";
+import { dashboardPath, withReturnPath } from "@/lib/return-path";
 
 export type LoginState = { error?: string; destination?: string };
 
@@ -28,7 +29,7 @@ export async function loginAction(_state: LoginState, formData: FormData): Promi
   if (!result.ok) return { error: result.reason };
   return {
     destination: result.user.accountType !== "guest" && result.user.mustChangePassword
-      ? "/profile?required=1"
-      : "/home"
+      ? withReturnPath("/profile?required=1", formData.get("next"))
+      : dashboardPath(formData.get("next"))
   };
 }

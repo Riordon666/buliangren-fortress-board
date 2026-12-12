@@ -9,14 +9,14 @@ import { z } from "zod";
 import { requireAdmin, revokeUserSessions, writeAuditLog } from "@/lib/auth";
 import { getDb } from "@/lib/db";
 import { getShanghaiDate } from "@/lib/data";
-import { findNextDayDeductionWeek, hasPackageAdjustment, recordNextDayPackageAdjustment } from "@/lib/package-deductions";
-import { freezePackageScheduleThrough } from "@/lib/package-schedule";
-import { addDateDays, getDateDayIndex } from "@/lib/shanghai-date";
+import {
+  commitImport, editScores, parseScore, previewImport, SettlementError, undoableImport, undoImport,
+  type ImportPreview, type ImportRow, type SaveResult
+} from "@/lib/admin-settlement";
 import { hashPassword } from "@/lib/password";
-import { recordScoreChange } from "@/lib/score-changes";
 import { backupDirectory, uploadDirectory } from "@/lib/storage-paths";
 
-export type AdminFormState = { error?: string; success?: string };
+export type AdminFormState = { error?: string; success?: string; createdWeekId?: number };
 
 const scoreHeaderNames = new Set(["成员", "组员", "游戏昵称", "昵称"]);
 const scoreHeaderValues = new Set(["分数", "总分"]);
@@ -29,15 +29,15 @@ function normalizedMemberName(value: string) {
   return value.normalize("NFKC").toLocaleLowerCase("zh-CN");
 }
 
-function listNames(names: string[]) {
-  const visible = names.slice(0, 6).join("、");
-  return names.length > 6 ? `${visible} 等 ${names.length} 人` : visible;
-}
-
 async function pruneAutomaticBackups(directory: string, keep = 30) {
   const entries = await fs.readdir(directory, { withFileTypes: true });
-  const backups = entries.filter((entry) => entry.isFile() && entry.name.endsWith(".db")).map((entry) => entry.name).sort().reverse();
-  await Promise.all(backups.slice(keep).map((filename) => fs.unlink(path.join(directory, filename)).catch(() => undefined)));
+  // Manual and deployment backups can share this directory. Only rotate files generated here.
+  const generated = /^naruto-fortress-before-(?:import|undo|delete-week-\d+)-(\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z)(?:-[0-9a-f-]{36})?\.db$/;
+  const backups = entries.flatMap(entry => {
+    const match = entry.isFile() ? entry.name.match(generated) : null;
+    return match ? [{ name: entry.name, stamp: match[1] }] : [];
+  }).sort((a, b) => b.stamp.localeCompare(a.stamp));
+  await Promise.all(backups.slice(keep).map(({ name }) => fs.unlink(path.join(directory, name)).catch(() => undefined)));
 }
 
 const memberSchema = z.object({
@@ -306,218 +306,120 @@ export async function deleteAccountAction(formData: FormData) {
   }
 }
 
-export async function saveScoresAction(formData: FormData) {
-  const admin = await requireAdmin();
-  const weekId = Number(formData.get("weekId"));
-  const requestId = String(formData.get("deductionRequestId") || "").trim();
-  if (!Number.isInteger(weekId) || weekId <= 0 || !/^[0-9a-f-]{36}$/i.test(requestId)) return;
-
-  const db = getDb();
-  const getWeek = db.prepare("SELECT id, event_date AS eventDate, status FROM weeks WHERE id = ?");
-  const getRows = db.prepare(`
-    SELECT ws.user_id AS userId, ws.score
-    FROM weekly_scores ws
-    JOIN users u ON u.id = ws.user_id
-    WHERE ws.week_id = ? AND u.account_type = 'member' AND u.deleted_at IS NULL
-  `);
-  const update = db.prepare(`
-    UPDATE weekly_scores SET score = ?, updated_at = CURRENT_TIMESTAMP
-    WHERE week_id = ? AND user_id = ?
-  `);
-  db.transaction(() => {
-    const week = getWeek.get(weekId) as { id: number; eventDate: string; status: string } | undefined;
-    if (!week || week.status === "locked") return;
-    const today = getShanghaiDate();
-    const effectiveWeek = findNextDayDeductionWeek(db, weekId, today);
-    const rows = getRows.all(weekId) as Array<{ userId: number; score: number }>;
-    let totalDeductionAdjustment = 0;
-    const deductionDetails: Array<{ userId: number; adjustment: number }> = [];
-
-    // Preserve today's queue before applying any score changes in this submit.
-    // This must happen once for the whole transaction, not once per edited row.
-    const hasNewAdjustment = rows.some((row) => {
-      const value = Number(formData.get(`deduction_add_${row.userId}`));
-      return Number.isInteger(value) && value !== 0 && Math.abs(value) <= 99 &&
-        !hasPackageAdjustment(db, requestId, row.userId);
-    });
-    if (hasNewAdjustment) {
-      freezePackageScheduleThrough(db, week.id, week.eventDate, getDateDayIndex(week.eventDate, today));
-      if (effectiveWeek && effectiveWeek.id !== week.id) {
-        freezePackageScheduleThrough(db, effectiveWeek.id, effectiveWeek.eventDate, getDateDayIndex(effectiveWeek.eventDate, today));
-      }
-    }
-
-    for (const row of rows) {
-      if (!formData.has(`score_${row.userId}`)) continue;
-      const scoreValue = Number(formData.get(`score_${row.userId}`));
-      if (!Number.isInteger(scoreValue) || scoreValue < 0) continue;
-      recordScoreChange(db, {
-        requestId,
-        weekId,
-        userId: row.userId,
-        previousScore: row.score,
-        newScore: scoreValue,
-        source: "manual",
-        actorUserId: admin.id
-      });
-      update.run(scoreValue, weekId, row.userId);
-
-      const adjustment = Number(formData.get(`deduction_add_${row.userId}`));
-      if (!Number.isInteger(adjustment) || adjustment === 0 || adjustment < -99 || adjustment > 99) continue;
-      const applied = recordNextDayPackageAdjustment(db, {
-        requestId, sourceWeekId: weekId, userId: row.userId, adjustment,
-        createdBy: admin.id, today
-      });
-      if (!applied) continue;
-      totalDeductionAdjustment += applied;
-      deductionDetails.push({ userId: row.userId, adjustment: applied });
-    }
-
-    writeAuditLog(admin.id, "批量更新要塞分数", undefined, { weekId, memberCount: rows.length });
-    if (deductionDetails.length > 0) {
-      writeAuditLog(admin.id, "调整扣包记录", undefined, {
-        requestId,
-        sourceWeekId: weekId,
-        effectiveWeekId: effectiveWeek?.id || null,
-        effectiveFrom: effectiveWeek && effectiveWeek.eventDate > today ? effectiveWeek.eventDate : addDateDays(today, 1),
-        adjustment: totalDeductionAdjustment,
-        members: deductionDetails
-      });
-      db.prepare(`
-        INSERT INTO app_settings (key, value) VALUES ('package_plan_revision', '1')
-        ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT), updated_at = CURRENT_TIMESTAMP
-      `).run();
-    }
-  }).immediate();
-  revalidatePath("/scores");
-  revalidatePath("/packages");
-  revalidatePath("/profile");
-  revalidatePath("/home");
-  revalidatePath("/reports");
-  revalidatePath("/compare");
-  revalidatePath("/admin");
+function refreshSettlement() {
+  for (const route of ["/admin", "/scores", "/packages", "/home", "/reports", "/compare", "/profile"]) {
+    revalidatePath(route);
+  }
 }
 
-export async function importScoresAction(_state: AdminFormState, formData: FormData): Promise<AdminFormState> {
+function failSettlement(error: unknown, fallback: string) {
+  return { error: error instanceof SettlementError ? error.message : fallback };
+}
+
+async function backupSettlement(db: ReturnType<typeof getDb>, kind: "import" | "undo") {
+  const directory = backupDirectory();
+  await fs.mkdir(directory, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  await db.backup(path.join(directory, `naruto-fortress-before-${kind}-${stamp}-${randomUUID()}.db`));
+  await pruneAutomaticBackups(directory);
+}
+
+export async function saveScoresAction(formData: FormData): Promise<SaveResult> {
+  const admin = await requireAdmin();
+  const weekId = Number(formData.get("weekId"));
+  const requestId = formData.get("deductionRequestId");
+  if (!Number.isSafeInteger(weekId) || weekId < 1 || !z.uuid().safeParse(requestId).success) {
+    return { error: "提交信息不完整，请刷新后重试。" };
+  }
+  let result: SaveResult;
+  try {
+    result = editScores(getDb(), admin.id, weekId, String(requestId), formData);
+  } catch (error) {
+    return failSettlement(error, "未能保存，请刷新后核对最新数据。");
+  }
+  refreshSettlement();
+  return result;
+}
+
+export type ImportState = AdminFormState & { preview?: ImportPreview };
+
+export async function importScoresAction(_state: AdminFormState, formData: FormData): Promise<ImportState> {
   const admin = await requireAdmin();
   const weekId = Number(formData.get("weekId"));
   const file = formData.get("scoreFile");
-  if (!Number.isInteger(weekId) || weekId <= 0) return { error: "没有可导入的统计周。" };
+  if (!Number.isSafeInteger(weekId) || weekId <= 0) return { error: "没有可导入的统计周。" };
   if (!(file instanceof File) || file.size === 0) return { error: "请选择积分表格。" };
   if (!file.name.toLowerCase().endsWith(".xlsx")) return { error: "请上传标准的 .xlsx 积分表。" };
   if (file.size > 1024 * 1024) return { error: "积分表不能超过 1MB。" };
 
+  let workbook;
   try {
-    const workbook = await readExcelFile(Buffer.from(await file.arrayBuffer()));
-    const sheet = workbook.find((item) => item.sheet === "积分导入") || workbook[0];
-    if (!sheet) return { error: "表格中没有可读取的工作表。" };
-    if (sheet.data.length > 150) return { error: "表格行数过多，请使用标准模板。" };
-
-    const headerIndex = sheet.data.findIndex((row) =>
-      scoreHeaderNames.has(cellText(row[0])) && scoreHeaderValues.has(cellText(row[1]))
-    );
-    if (headerIndex < 0) return { error: "没有找到“成员、分数”表头，请使用标准模板。" };
-
-    const importedRows = sheet.data.slice(headerIndex + 1)
-      .map((row, index) => ({
-        excelRow: headerIndex + index + 2,
-        name: cellText(row[0]),
-        rawScore: row[1]
-      }))
-      .filter((row) => row.name || row.rawScore != null);
-    if (!importedRows.length) return { error: "积分表中没有成员数据。" };
-
-    const duplicateNames: string[] = [];
-    const seen = new Set<string>();
-    for (const row of importedRows) {
-      const key = normalizedMemberName(row.name);
-      if (seen.has(key)) duplicateNames.push(row.name);
-      seen.add(key);
-    }
-    if (duplicateNames.length) return { error: `表格中存在重复成员：${listNames(duplicateNames)}。` };
-
-    const invalidScores = importedRows.filter((row) => {
-      const score = typeof row.rawScore === "number" ? row.rawScore : Number(cellText(row.rawScore));
-      return !Number.isInteger(score) || score < 0 || score > 99_999;
-    });
-    if (invalidScores.length) {
-      return { error: `分数必须是 0–99999 的整数，请检查第 ${invalidScores.slice(0, 6).map((row) => row.excelRow).join("、")} 行。` };
-    }
-
-    const db = getDb();
-    const week = db.prepare("SELECT id, title, event_date AS eventDate, status FROM weeks WHERE id = ?").get(weekId) as { id: number; title: string; eventDate: string; status: string } | undefined;
-    if (!week) return { error: "目标统计周不存在。" };
-    if (week.status === "locked") return { error: "这个统计周已经锁定，不能继续导入积分。" };
-    const currentWeek = db.prepare(`
-      SELECT event_date AS eventDate FROM weeks
-      WHERE event_date <= ?
-      ORDER BY event_date DESC, id DESC LIMIT 1
-    `).get(getShanghaiDate()) as { eventDate: string } | undefined;
-    const historical = Boolean(currentWeek && week.eventDate < currentWeek.eventDate);
-    const members = db.prepare(`
-      SELECT u.id, u.display_name AS displayName
-      FROM users u
-      JOIN weekly_scores ws ON ws.user_id = u.id AND ws.week_id = ?
-      WHERE u.account_type = 'member' AND u.deleted_at IS NULL AND (? = 1 OR u.is_active = 1)
-      ORDER BY COALESCE(u.roster_order, 999999), u.id
-    `).all(weekId, historical ? 1 : 0) as Array<{ id: number; displayName: string }>;
-    const memberMap = new Map(members.map((member) => [normalizedMemberName(member.displayName), member]));
-    const unknownNames = importedRows.filter((row) => !memberMap.has(normalizedMemberName(row.name))).map((row) => row.name);
-    if (unknownNames.length) return { error: `找不到这些有效组员：${listNames(unknownNames)}。请检查名字是否完全一致。` };
-    const importedKeys = new Set(importedRows.map((row) => normalizedMemberName(row.name)));
-    const missingNames = members.filter((member) => !importedKeys.has(normalizedMemberName(member.displayName))).map((member) => member.displayName);
-    if (missingNames.length) return { error: `表格缺少有效组员：${listNames(missingNames)}。` };
-
-    const backupDir = backupDirectory();
-    await fs.mkdir(backupDir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    await db.backup(path.join(backupDir, `naruto-fortress-before-import-${stamp}.db`));
-    await pruneAutomaticBackups(backupDir);
-
-    const importRequestId = randomUUID();
-    const existingScores = new Map((db.prepare(`
-      SELECT user_id AS userId, score FROM weekly_scores WHERE week_id = ?
-    `).all(weekId) as Array<{ userId: number; score: number }>).map((row) => [row.userId, row.score]));
-    const upsert = db.prepare(`
-      INSERT INTO weekly_scores (week_id, user_id, score, updated_at)
-      VALUES (?, ?, ?, CURRENT_TIMESTAMP)
-      ON CONFLICT(week_id, user_id) DO UPDATE SET
-        score = excluded.score,
-        updated_at = CURRENT_TIMESTAMP
-    `);
-    db.transaction(() => {
-      for (const row of importedRows) {
-        const member = memberMap.get(normalizedMemberName(row.name))!;
-        const score = typeof row.rawScore === "number" ? row.rawScore : Number(cellText(row.rawScore));
-        recordScoreChange(db, {
-          requestId: importRequestId,
-          weekId,
-          userId: member.id,
-          previousScore: existingScores.get(member.id) || 0,
-          newScore: score,
-          source: "import",
-          actorUserId: admin.id
-        });
-        upsert.run(weekId, member.id, score);
-      }
-    }).immediate();
-    writeAuditLog(admin.id, "导入要塞积分", undefined, {
-      weekId,
-      memberCount: importedRows.length,
-      filename: file.name
-    });
-    revalidatePath("/scores");
-    revalidatePath("/packages");
-    revalidatePath("/profile");
-    revalidatePath("/home");
-    revalidatePath("/reports");
-    revalidatePath("/compare");
-    revalidatePath("/admin");
-    return { success: `已将 ${importedRows.length} 名组员的积分导入“${week.title}”，发包安排已自动更新。` };
-  } catch (error) {
-    console.error("Score import failed", error);
+    workbook = await readExcelFile(Buffer.from(await file.arrayBuffer()));
+  } catch {
     return { error: "积分表读取失败，请确认文件未损坏并使用标准模板。" };
   }
+  const sheet = workbook.find((item) => item.sheet === "积分导入") || workbook[0];
+  if (!sheet) return { error: "表格中没有可读取的工作表。" };
+  if (sheet.data.length > 150) return { error: "表格行数过多，请使用标准模板。" };
+  const headerIndex = sheet.data.findIndex((row) =>
+    scoreHeaderNames.has(cellText(row[0])) && scoreHeaderValues.has(cellText(row[1]))
+  );
+  if (headerIndex < 0) return { error: "没有找到“成员、分数”表头，请使用标准模板。" };
+  const imported: ImportRow[] = [];
+  const seen = new Set<string>();
+  for (let i = headerIndex + 1; i < sheet.data.length; i++) {
+    const row = sheet.data[i];
+    const name = cellText(row[0]);
+    if (!name && row[1] == null) continue;
+    if (!name || name.length > 40) return { error: `第 ${i + 1} 行的组员名称为空或过长。` };
+    const key = normalizedMemberName(name);
+    if (seen.has(key)) return { error: `第 ${i + 1} 行组员“${name}”重复出现。` };
+    seen.add(key);
+    const score = parseScore(row[1]);
+    if (score === null) return { error: `第 ${i + 1} 行“${name}”：分数须为 0–99999 的整数，零分请填 0，不能留空。` };
+    imported.push({ name, score });
+  }
+  if (!imported.length) return { error: "表格中没有成员数据。" };
+
+  const db = getDb();
+  let count;
+  try {
+    const preview = previewImport(db, weekId, imported);
+    const fingerprint = formData.get("approvedPreview");
+    if (!fingerprint) return { preview };
+    if (preview.fingerprint !== fingerprint) return { error: "预览已失效，数据或文件有变，请重新核对。" };
+    if (!preview.changed) return { error: "积分没有变化，无需重复导入。" };
+    if ((preview.week.status === "published" || preview.before > 0) && formData.get("confirmOverwrite") !== "yes") {
+      return { error: "请先明确确认覆盖该周原有战绩。" };
+    }
+    await backupSettlement(db, "import");
+    // Another tab can modify the roster or lock a week during the async backup.
+    count = commitImport(db, weekId, imported, fingerprint, admin.id, file.name.slice(0, 160));
+  } catch (error) {
+    return failSettlement(error, "无法安全备份或导入，未覆盖本周战绩。");
+  }
+  refreshSettlement();
+  return { success: `已导入 ${count.week.eventDate}，更新 ${count.changed} 人，总分 ${count.before} → ${count.after}。${count.week.status === "draft" ? "当前仍为草稿，核对后再发布。" : "已刷新未冻结的发包安排。"}` };
+}
+
+export async function undoImportAction(_state: AdminFormState, formData: FormData): Promise<AdminFormState> {
+  const admin = await requireAdmin();
+  const weekId = Number(formData.get("weekId"));
+  const batchId = Number(formData.get("batchId"));
+  if (![weekId, batchId].every(id => Number.isSafeInteger(id) && id > 0) || formData.get("confirmUndo") !== "yes") {
+    return { error: "请核对周次和导入批次后再撤回。" };
+  }
+  const db = getDb();
+  let count;
+  try {
+    undoableImport(db, weekId, batchId);
+    await backupSettlement(db, "undo");
+    count = undoImport(db, weekId, batchId, admin.id);
+  } catch (error) {
+    return failSettlement(error, "无法安全完成备份或撤回，本次未修改分数。");
+  }
+  refreshSettlement();
+  return { success: `已撤回批次 #${batchId}，恢复 ${count} 人的分数，未改动扣包和已发名单。` };
 }
 
 const weekSchema = z.object({
@@ -530,7 +432,8 @@ export async function createWeekAction(_state: AdminFormState, formData: FormDat
   const parsed = weekSchema.safeParse({ title: formData.get("title"), eventDate: formData.get("eventDate") });
   if (!parsed.success) return { error: "请填写有效的周次名称和日期。" };
   const [year, month, day] = parsed.data.eventDate.split("-").map(Number);
-  if (new Date(Date.UTC(year, month - 1, day)).getUTCDay() !== 6) {
+  const date = new Date(Date.UTC(year, month - 1, day));
+  if (date.getUTCDay() !== 6 || date.toISOString().slice(0, 10) !== parsed.data.eventDate) {
     return { error: "发包周期必须从周六开始，请重新选择日期。" };
   }
   const db = getDb();
@@ -572,7 +475,7 @@ export async function createWeekAction(_state: AdminFormState, formData: FormDat
   revalidatePath("/reports");
   revalidatePath("/compare");
   revalidatePath("/admin");
-  return { success: "新一周已经创建。" };
+  return { success: "新一周已经创建。", createdWeekId: weekId };
 }
 
 export async function renameWeekAction(formData: FormData) {
@@ -607,8 +510,10 @@ export async function setWeekStatusAction(formData: FormData) {
   if (!Number.isInteger(weekId) || weekId <= 0 || !parsedStatus.success) return;
   const db = getDb();
   const week = db.prepare("SELECT status FROM weeks WHERE id = ?").get(weekId) as { status: string } | undefined;
-  if (!week || week.status === parsedStatus.data) return;
-  db.prepare("UPDATE weeks SET status = ? WHERE id = ?").run(parsedStatus.data, weekId);
+  if (!week || week.status !== formData.get("expectedStatus")) return;
+  const target = week.status === "published" ? "locked" : "published";
+  if (parsedStatus.data !== target) return;
+  if (!db.prepare("UPDATE weeks SET status = ? WHERE id = ? AND status = ?").run(target, weekId, week.status).changes) return;
   writeAuditLog(admin.id, "修改统计周状态", undefined, { weekId, previousStatus: week.status, status: parsedStatus.data });
   for (const path of ["/scores", "/packages", "/reports", "/home", "/profile", "/compare", "/admin"]) revalidatePath(path);
 }
@@ -619,7 +524,7 @@ export async function deleteWeekAction(formData: FormData) {
   if (!Number.isInteger(weekId) || weekId <= 0) return;
 
   const db = getDb();
-  const week = db.prepare("SELECT id, title, event_date AS eventDate FROM weeks WHERE id = ?")
+  const week = db.prepare("SELECT id, title, event_date AS eventDate FROM weeks WHERE id = ? AND status != 'locked'")
     .get(weekId) as { id: number; title: string; eventDate: string } | undefined;
   if (!week) return;
   if (week.eventDate <= getShanghaiDate()) return;
@@ -633,7 +538,7 @@ export async function deleteWeekAction(formData: FormData) {
   let transferredDeductions = 0;
   let deleted = false;
   db.transaction(() => {
-    const lockedWeek = db.prepare("SELECT id, title, event_date AS eventDate FROM weeks WHERE id = ?")
+    const lockedWeek = db.prepare("SELECT id, title, event_date AS eventDate FROM weeks WHERE id = ? AND status != 'locked'")
       .get(weekId) as { id: number; title: string; eventDate: string } | undefined;
     if (!lockedWeek) return;
     if (lockedWeek.eventDate <= getShanghaiDate()) return;
@@ -648,7 +553,7 @@ export async function deleteWeekAction(formData: FormData) {
       `).all(lockedWeek.id) as Array<{ userId: number; amount: number }>;
       const nextWeek = db.prepare(`
         SELECT id FROM weeks
-        WHERE event_date > ? AND id != ?
+        WHERE event_date > ? AND id != ? AND status != 'locked'
         ORDER BY event_date ASC, id ASC
         LIMIT 1
       `).get(lockedWeek.eventDate, lockedWeek.id) as { id: number } | undefined;

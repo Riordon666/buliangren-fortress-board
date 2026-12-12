@@ -3,22 +3,9 @@
 import dynamic from "next/dynamic";
 import { useEffect, useRef, useState } from "react";
 import { BarChart3, LoaderCircle } from "lucide-react";
-import type { ScoreRow, TrendPoint } from "@/lib/types";
+import type { TrendPoint } from "@/lib/types";
+import type { ComparisonMember, ComparisonTrend } from "@/lib/battle-summary";
 
-type ComparisonMember = { id: number; displayName: string };
-type ComparisonTrend = {
-  userId: number;
-  displayName: string;
-  eventDate: string;
-  weekTitle: string;
-  score: number;
-  rank: number;
-};
-
-const ScoreCharts = dynamic(
-  () => import("@/components/score-visualizations").then((module) => module.ScoreVisualizations),
-  { ssr: false, loading: () => <ChartLoading /> }
-);
 const HistoryChart = dynamic(
   () => import("@/components/member-history-chart").then((module) => module.MemberHistoryChart),
   { ssr: false, loading: () => <ChartLoading /> }
@@ -59,16 +46,6 @@ function DeferredViewport({ children, minHeight }: { children: React.ReactNode; 
   );
 }
 
-export function DeferredScoreVisualizations({
-  rows,
-  packageRoundsByUser
-}: {
-  rows: ScoreRow[];
-  packageRoundsByUser: Record<number, number[]>;
-}) {
-  return <DeferredViewport minHeight={520}><ScoreCharts rows={rows} packageRoundsByUser={packageRoundsByUser} /></DeferredViewport>;
-}
-
 export function DeferredMemberHistoryChart({ trend }: { trend: TrendPoint[] }) {
   return <DeferredViewport minHeight={290}><HistoryChart trend={trend} /></DeferredViewport>;
 }
@@ -76,11 +53,13 @@ export function DeferredMemberHistoryChart({ trend }: { trend: TrendPoint[] }) {
 export function DeferredMemberComparison({
   members,
   trends,
-  initialIds
+  initialIds,
+  eventDate
 }: {
   members: ComparisonMember[];
   trends: ComparisonTrend[];
   initialIds: number[];
+  eventDate: string | null;
 }) {
-  return <DeferredViewport minHeight={430}><ComparisonChart members={members} trends={trends} initialIds={initialIds} /></DeferredViewport>;
+  return <DeferredViewport minHeight={430}><ComparisonChart members={members} trends={trends} initialIds={initialIds} eventDate={eventDate} /></DeferredViewport>;
 }

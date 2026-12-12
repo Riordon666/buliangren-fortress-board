@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
 import type Database from "better-sqlite3";
 import { recordDeductionApplications } from "@/lib/package-ledger";
+import { PACKAGES_PER_DAY, type PackageDay } from "@/lib/package-plan";
 import { savePackageDaySnapshot } from "@/lib/package-snapshots";
 import { freezePackageScheduleThrough, readPackageSchedule } from "@/lib/package-schedule";
+import type { ScoreWeek } from "@/lib/types";
 
 export type PackageConfirmationSource = "manual" | "automatic";
 
@@ -34,7 +37,32 @@ export function getShanghaiClock(date = new Date()) {
   };
 }
 
+// Fingerprint the actual seats independently to report which ones changed.
+// Never freeze the submitted values: only the transaction's plan is authoritative.
+export function packageReviewVersion(week: ScoreWeek, day: PackageDay) {
+  const digest = (values: unknown[]) => createHash("sha256").update(JSON.stringify(values)).digest("base64url");
+  return [
+    digest([week.id, week.title, week.status, day.dayIndex, day.date]),
+    ...Array.from({ length: PACKAGES_PER_DAY }, (_, i) => {
+      const seat = day.assignments.find((item) => item.position === i + 1);
+      return digest(seat ? [seat.position, seat.round, seat.member.userId, seat.member.displayName, seat.member.rank, seat.member.score] : []);
+    })
+  ].join(".");
+}
+
 export function confirmPackageDay(database: Database.Database, input: ConfirmPackageDayInput) {
+  return confirmPackageDayTransaction(database, input) === true;
+}
+
+export function confirmReviewedPackageDay(database: Database.Database, input: {
+  weekId: number; dayIndex: number; markedBy: number; version: string; mayConfirmDraft: boolean;
+}) {
+  return confirmPackageDayTransaction(database, { ...input, source: "manual" }, input);
+}
+
+function confirmPackageDayTransaction(database: Database.Database, input: ConfirmPackageDayInput, review?: {
+  version: string; mayConfirmDraft: boolean;
+}) {
   if (!Number.isInteger(input.weekId) || input.weekId <= 0 ||
     !Number.isInteger(input.dayIndex) || input.dayIndex < 0 || input.dayIndex > 7) {
     return false;
@@ -42,13 +70,27 @@ export function confirmPackageDay(database: Database.Database, input: ConfirmPac
 
   return database.transaction(() => {
     const week = database.prepare(`
-      SELECT event_date AS eventDate, status FROM weeks WHERE id = ?
-    `).get(input.weekId) as { eventDate: string; status: string } | undefined;
-    if (!week || (input.source === "automatic" && week.status === "draft")) return false;
+      SELECT id, title, event_date AS eventDate, status FROM weeks WHERE id = ?
+    `).get(input.weekId) as ScoreWeek | undefined;
+    if (!week || (week.status === "draft" && (input.source === "automatic" || (review && !review.mayConfirmDraft)))) return false;
 
     if (database.prepare("SELECT 1 FROM package_day_statuses WHERE week_id = ? AND day_index = ?")
       .get(input.weekId, input.dayIndex)) return false;
     const plan = readPackageSchedule(database, input.weekId, week.eventDate);
+    const day = plan.days[input.dayIndex];
+    if (review) {
+      if (day.date !== getShanghaiClock().date) return { error: "日期已变更，请查看今天的名单。" };
+      const latest = packageReviewVersion(week, day).split(".");
+      const seen = review.version.split(".");
+      if (latest[0] !== seen[0]) return { error: "统计周信息已更新，请重新核对。" };
+      const changes = latest.slice(1).flatMap((hash, i) => {
+        if (hash === seen[i + 1]) return [];
+        const seat = day.assignments.find((item) => item.position === i + 1);
+        return [`第 ${i + 1} 位：${seat ? `${seat.member.displayName} · 第 ${seat.round} 轮 · ${seat.member.score} 分` : "空位"}`];
+      });
+      if (changes.length) return { error: `未确认，名单已变更。最新席位：${changes.join("；")}。请重新核对。` };
+      if (!day.assignments.length) return { error: "当天没有可确认的名单。" };
+    }
     // Freeze the queue progress before inserting the sent flag (empty is valid).
     freezePackageScheduleThrough(database, input.weekId, week.eventDate, input.dayIndex);
     const result = database.prepare(`
@@ -58,7 +100,6 @@ export function confirmPackageDay(database: Database.Database, input: ConfirmPac
     `).run(input.weekId, input.dayIndex, input.markedBy || null, input.source);
     if (!result.changes) return false;
 
-    const day = plan.days[input.dayIndex];
     savePackageDaySnapshot(database, input.weekId, input.dayIndex, day?.assignments || []);
     recordDeductionApplications(database, input.weekId, input.dayIndex, plan.deductionSkips);
     database.prepare(`

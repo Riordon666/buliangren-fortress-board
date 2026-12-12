@@ -4,10 +4,12 @@ import { revalidatePath } from "next/cache";
 import { markPackageSentAction } from "@/app/packages/actions";
 import { requireAdmin, requirePackageConfirmer } from "@/lib/auth";
 import { getDb } from "@/lib/db";
-import { autoConfirmDuePackageDays } from "@/lib/package-delivery";
+import { autoConfirmDuePackageDays, packageReviewVersion } from "@/lib/package-delivery";
+import { getWeekById, getPackageSchedule } from "@/lib/data";
 
 const cookieState = vi.hoisted(() => ({ token: undefined as string | undefined }));
 vi.mock("next/headers", () => ({
+  headers: async () => new Headers(),
   cookies: async () => ({ get: () => cookieState.token ? { value: cookieState.token } : undefined })
 }));
 vi.mock("next/navigation", () => ({
@@ -40,6 +42,7 @@ function confirmationForm(id = weekId, dayIndex = "0") {
   const form = new FormData();
   form.set("weekId", String(id));
   form.set("dayIndex", dayIndex);
+  form.set("reviewVersion", packageReviewVersion(getWeekById(id)!, getPackageSchedule(id).days[Number(dayIndex)]));
   return form;
 }
 
@@ -70,6 +73,48 @@ afterEach(() => {
 });
 
 describe("每日发包确认权限", () => {
+  it("拒绝缺失或无效的名单版本，不冻结任何席位", async () => {
+    signIn(adminId);
+    const form = confirmationForm();
+    form.delete("reviewVersion");
+    expect((await markPackageSentAction(form)).error).toContain("重新加载");
+    form.set("reviewVersion", "old");
+    expect((await markPackageSentAction(form)).error).toContain("重新加载");
+    expectNoConfirmation();
+  });
+
+  it("旧标签页看到的席位已变更时显示差异，不写入快照；核对新名单后才允许确认", async () => {
+    signIn(leaderId);
+    const form = confirmationForm();
+    const seats = getPackageSchedule(weekId).days[0].assignments;
+    db.prepare("UPDATE weekly_scores SET score = 0 WHERE week_id = ? AND user_id = ?")
+      .run(weekId, seats[0].member.userId);
+    const response = await markPackageSentAction(form);
+    expect(response.error).toContain(`第 1 位：${seats[1].member.displayName}`);
+    expectNoConfirmation();
+    expect(db.prepare("SELECT 1 FROM package_plan_checkpoints WHERE week_id = ?").get(weekId)).toBeUndefined();
+    expect((await markPackageSentAction(confirmationForm())).error).toBe("");
+    expect(db.prepare("SELECT user_id AS id FROM package_assignments WHERE week_id = ? AND position = 1").get(weekId))
+      .toEqual({ id: seats[1].member.userId });
+  });
+
+  it("拒绝将同一天的版本跨周期使用，避免确认另一批次", async () => {
+    signIn(leaderId);
+    const oldId = createWeek("2026-09-05");
+    const form = confirmationForm(oldId, "7");
+    form.set("weekId", String(weekId));
+    form.set("dayIndex", "0");
+    expect((await markPackageSentAction(form)).error).toContain("统计周信息");
+    expectNoConfirmation();
+  });
+
+  it("当天无人入选时不能手动确认空名单", async () => {
+    signIn(adminId);
+    db.prepare("UPDATE weekly_scores SET score = 0 WHERE week_id = ?").run(weekId);
+    expect((await markPackageSentAction(confirmationForm())).error).toContain("没有可确认");
+    expectNoConfirmation();
+  });
+
   it.each(["published", "locked"])("高层可以确认 %s 周，冻结名单并记录本人审计", async (status) => {
     db.prepare("UPDATE weeks SET status = ? WHERE id = ?").run(status, weekId);
     signIn(leaderId);

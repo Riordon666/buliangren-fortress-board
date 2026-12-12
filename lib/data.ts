@@ -91,42 +91,41 @@ export function getPackageDeductionRows(weekId: number): ScoreRow[] {
   `).all(weekId) as ScoreRow[];
 }
 
+// Filter before ranking, exactly as getLeaderboardRows: archive past results,
+// but do not let suspended accounts change the current week's rank.
+const rankedWeeks = `
+  WITH ranked AS (
+    SELECT ws.user_id, ws.week_id, ws.score,
+      RANK() OVER (PARTITION BY ws.week_id ORDER BY ws.score DESC) AS rank
+    FROM weekly_scores ws
+    JOIN users member_user ON member_user.id = ws.user_id
+    JOIN weeks period ON period.id = ws.week_id
+    WHERE member_user.account_type = 'member' AND period.status IN ('published', 'locked')
+      AND (period.event_date < ? OR (member_user.is_active = 1 AND member_user.deleted_at IS NULL))
+  )`;
+
 export function getMemberTrend(userId: number): TrendPoint[] {
-  return getDb().prepare(`
-    WITH ranked AS (
-      SELECT ws.user_id, ws.week_id, ws.score,
-        RANK() OVER (PARTITION BY ws.week_id ORDER BY ws.score DESC) AS rank
-      FROM weekly_scores ws
-      JOIN users member_user ON member_user.id = ws.user_id
-      WHERE member_user.account_type = 'member'
-    )
+  return getDb().prepare(`${rankedWeeks}
     SELECT w.id AS weekId, w.title AS weekTitle, w.event_date AS eventDate,
       ranked.score, ranked.rank
     FROM ranked
     JOIN weeks w ON w.id = ranked.week_id
-    WHERE ranked.user_id = ? AND w.status != 'draft'
+    WHERE ranked.user_id = ?
     ORDER BY w.event_date ASC, w.id ASC
-  `).all(userId) as TrendPoint[];
+  `).all(getCurrentWeek()?.eventDate ?? "", userId) as TrendPoint[];
 }
 
 export function getAllMemberTrends(): Array<TrendPoint & { userId: number; displayName: string; avatarUrl: string | null }> {
-  return getDb().prepare(`
-    WITH ranked AS (
-      SELECT ws.user_id, ws.week_id, ws.score,
-        RANK() OVER (PARTITION BY ws.week_id ORDER BY ws.score DESC) AS rank
-      FROM weekly_scores ws
-      JOIN users member_user ON member_user.id = ws.user_id
-      WHERE member_user.account_type = 'member'
-    )
+  return getDb().prepare(`${rankedWeeks}
     SELECT u.id AS userId, u.display_name AS displayName, u.avatar_url AS avatarUrl,
       w.id AS weekId, w.title AS weekTitle, w.event_date AS eventDate,
       ranked.score, ranked.rank
     FROM ranked
     JOIN weeks w ON w.id = ranked.week_id
     JOIN users u ON u.id = ranked.user_id
-    WHERE u.is_active = 1 AND u.account_type = 'member' AND w.status != 'draft'
+    WHERE u.is_active = 1 AND u.deleted_at IS NULL
     ORDER BY w.event_date ASC, w.id ASC, COALESCE(u.roster_order, 999999), u.id
-  `).all() as Array<TrendPoint & { userId: number; displayName: string; avatarUrl: string | null }>;
+  `).all(getCurrentWeek()?.eventDate ?? "") as Array<TrendPoint & { userId: number; displayName: string; avatarUrl: string | null }>;
 }
 
 export function getPackageDayStatuses(weekId: number): PackageDayStatus[] {
@@ -157,7 +156,7 @@ export function getScoreChangeEvents(userId: number, limit = 12): ScoreChangeEve
     FROM score_change_events e
     JOIN weeks w ON w.id = e.week_id
     LEFT JOIN users actor ON actor.id = e.actor_user_id
-    WHERE e.user_id = ?
+    WHERE e.user_id = ? AND w.status IN ('published', 'locked')
     ORDER BY e.id DESC LIMIT ?
   `).all(userId, limit) as ScoreChangeEvent[];
 }

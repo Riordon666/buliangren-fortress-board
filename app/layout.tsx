@@ -3,6 +3,10 @@ import "./globals.css";
 import "./konoha-theme.css";
 import "./public-theme.css";
 import "./news-theme.css";
+import "./workspace.css";
+import "./daily.css";
+import "./battle.css";
+import "./admin-workspace.css";
 
 export const metadata: Metadata = {
   title: {

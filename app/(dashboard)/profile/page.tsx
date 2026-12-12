@@ -1,4 +1,5 @@
-import { AlertTriangle, Award, CalendarRange, Fingerprint, History, ShieldCheck, Sparkles, TrendingUp, UserRound } from "lucide-react";
+import Link from "next/link";
+import { Award, CalendarRange, Fingerprint, History, ShieldCheck, Sparkles, TrendingUp, UserRound } from "lucide-react";
 import { Avatar } from "@/components/avatar";
 import { DeferredMemberHistoryChart } from "@/components/deferred-charts";
 import { AvatarForm, PasswordForm } from "@/components/profile-forms";
@@ -9,10 +10,28 @@ import { getPackageRoundsByMember } from "@/lib/package-plan";
 
 export const metadata = { title: "个人信息" };
 
-export default async function ProfilePage({ searchParams }: { searchParams: Promise<{ required?: string }> }) {
+export default async function ProfilePage({ searchParams }: { searchParams: Promise<{ next?: string }> }) {
   const user = await requireUser();
   const params = await searchParams;
-  const required = user.accountType !== "guest" && (user.mustChangePassword || params.required === "1");
+  if (user.accountType === "guest") return (
+    <div className="page-stack profile-page">
+      <header className="page-hero"><div><h1>共享游客账号</h1><p>以「{user.displayName}」的身份浏览不良人战报</p></div></header>
+      <section className="panel guest-profile">
+        <ShieldCheck size={36} />
+        <h2>只读观战</h2>
+        <p>这个账号由多人共用，不参与排名和发包。头像和密码由管理员管理。</p>
+        <div><Link href="/scores">本周战绩</Link><Link href="/packages">发包安排</Link><Link href="/reports">每周战报</Link></div>
+      </section>
+    </div>
+  );
+  if (user.mustChangePassword) return (
+    <div className="page-stack profile-page onboarding">
+      <header className="page-hero"><div><h1>欢迎加入，{user.displayName}</h1><p>先修改初始密码，再进入组织。</p></div></header>
+      <section className="panel settings-panel required-panel">
+        <PasswordForm required next={params.next} />
+      </section>
+    </div>
+  );
   const trend = getMemberTrend(user.id);
   const total = trend.reduce((sum, point) => sum + point.score, 0);
   const peak = trend.reduce((max, point) => Math.max(max, point.score), 0);
@@ -35,18 +54,11 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
         </div>
       </header>
 
-      {required && (
-        <div className="security-banner">
-          <AlertTriangle size={21} />
-          <div><strong>需要先修改初始密码</strong><span>为了保护账号安全，完成修改后才能进入分数和管理员页面。</span></div>
-        </div>
-      )}
-
       <section className="profile-identity panel">
         <div className="identity-main">
           <div className="identity-avatar"><Avatar name={user.displayName} src={user.avatarUrl} size={104} /><i /></div>
           <div>
-            <span className={`role-badge ${user.accountType === "guest" ? "guest" : "leader"}`}>{user.note || (user.accountType === "guest" ? "游客账号" : user.role === "admin" ? "管理员" : "组织成员")}</span>
+            <span className="role-badge leader">{user.note || (user.role === "admin" ? "管理员" : "组织成员")}</span>
             <h2>{user.displayName}</h2>
             <p><Fingerprint size={15} /> 登录账号：{user.username}</p>
           </div>
@@ -64,11 +76,9 @@ export default async function ProfilePage({ searchParams }: { searchParams: Prom
           <div className="panel-heading"><div><span className="eyebrow">PORTRAIT</span><h2>头像设置</h2></div></div>
           <AvatarForm name={user.displayName} avatarUrl={user.avatarUrl} />
         </div>
-        <div className={`panel settings-panel ${required ? "required-panel" : ""}`}>
+        <div className="panel settings-panel">
           <div className="panel-heading"><div><span className="eyebrow">SECURITY</span><h2>账号安全</h2></div></div>
-          {user.accountType === "guest" ? (
-            <div className="guest-mode-note"><strong>共享游客账号</strong><span>游客只能浏览公开战绩和发包状态，不能修改共享密码。如需更换密码，请联系管理员统一设置。</span></div>
-          ) : <PasswordForm required={required} />}
+          <PasswordForm required={false} />
         </div>
       </section>
 

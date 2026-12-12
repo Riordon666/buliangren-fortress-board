@@ -53,9 +53,11 @@ function adjustmentForm(weekId: number, userId: number, amount: number, requestI
   const form = new FormData();
   form.set("weekId", String(weekId));
   form.set("deductionRequestId", requestId);
-  const rows = db.prepare("SELECT user_id AS userId, score FROM weekly_scores WHERE week_id = ?")
-    .all(weekId) as Array<{ userId: number; score: number }>;
-  for (const row of rows) form.set(`score_${row.userId}`, String(row.score));
+  form.set("weekStatus", String(db.prepare("SELECT status FROM weeks WHERE id = ?").pluck().get(weekId)));
+  const row = db.prepare("SELECT ws.score, u.package_deduction_total AS total FROM weekly_scores ws JOIN users u ON u.id = ws.user_id WHERE ws.week_id = ? AND u.id = ?")
+    .get(weekId, userId) as { score: number; total: number };
+  form.set(`original_${userId}`, String(row.score));
+  form.set(`total_${userId}`, String(row.total));
   form.set(`deduction_add_${userId}`, String(amount));
   return form;
 }
@@ -104,6 +106,9 @@ describe("扣包调整从北京时间明天生效", () => {
     const importForm = new FormData();
     importForm.set("weekId", String(weekId));
     importForm.set("scoreFile", new File(["mock workbook"], "scores.xlsx"));
+    const preview = await importScoresAction({}, importForm);
+    expect(preview.preview?.changed).toBe(members.length);
+    importForm.set("approvedPreview", preview.preview!.fingerprint);
     expect(await importScoresAction({}, importForm)).toHaveProperty("success");
     const nextWeekId = createWeek("2026-10-10", "draft");
     const nextBefore = dayFacts(nextWeekId);

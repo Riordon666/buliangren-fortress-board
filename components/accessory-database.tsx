@@ -5,16 +5,16 @@ import { AlertTriangle, BookOpenText, CheckCircle2, ChevronDown, ExternalLink, S
 import { ACCESSORY_ANTI_MAGIC_GAPS, ACCESSORY_DATA_SOURCES, ACCESSORY_SERIES, findAccessoryAntiMagicGap, findAccessorySeries, formatAntiMagicRange } from "@/lib/accessory-data";
 import { AccessorySimulator } from "@/components/accessory-simulator";
 
-export function AccessoryDatabase() {
+export function AccessoryDatabase({ initialSeries, magic }: { initialSeries: string; magic: boolean }) {
   const [antiMagic, setAntiMagic] = useState("");
   const numeric = antiMagic.trim() === "" ? null : Number(antiMagic);
   const valid = numeric !== null && Number.isFinite(numeric) && numeric >= 0;
   const match = valid ? findAccessorySeries(numeric) : null;
   const gap = valid ? findAccessoryAntiMagicGap(numeric) : null;
 
-  return <div className="accessory-database">
-    <AccessorySimulator />
-    <details className="enhancement-basic-reference public-panel">
+  return <div className={magic ? "accessory-database magic-first" : "accessory-database"}>
+    <AccessorySimulator initialSeries={initialSeries} />
+    <details open={magic} className="enhancement-basic-reference public-panel">
       <summary><BookOpenText size={22} /><span><strong>系列基础资料与抗魔查询</strong><small>穿戴等级、抗魔区间和强化上限，按需展开</small></span><ChevronDown size={20} /></summary>
       <div className="enhancement-basic-content">
         <div className="enhancement-antimagic"><label htmlFor="anti-magic-search">按抗魔值查找系列</label><div className="public-search-input"><Search size={19} /><input id="anti-magic-search" type="number" min="0" step="1" inputMode="numeric" aria-label="输入抗魔值" placeholder="例如：40841" value={antiMagic} onChange={(event) => setAntiMagic(event.target.value)} /></div><div className="enhancement-antimagic-result" aria-live="polite">{numeric === null ? <span>输入抗魔值后显示对应系列。</span> : !valid ? <span><AlertTriangle size={18} />请输入有效的非负数值。</span> : match ? <span><CheckCircle2 size={19} /><strong>{match.name}</strong> · {match.equipLevel} 级 · 最高 +{match.maxEnhance}</span> : gap ? <span><AlertTriangle size={18} />{gap.min}–{gap.max} 为资料空档，暂不判断系列。</span> : <span>现有资料未覆盖这个数值。</span>}</div></div>

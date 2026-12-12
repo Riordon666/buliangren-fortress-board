@@ -6,7 +6,7 @@ import { loginAction, type LoginState } from "./actions";
 
 const initialState: LoginState = {};
 
-export function LoginForm({ authenticatedDestination }: { authenticatedDestination?: string }) {
+export function LoginForm({ authenticatedDestination, next }: { authenticatedDestination?: string; next: string }) {
   const [state, formAction, pending] = useActionState(loginAction, initialState);
   const destination = state.destination || authenticatedDestination;
   const navigating = Boolean(destination);
@@ -17,6 +17,7 @@ export function LoginForm({ authenticatedDestination }: { authenticatedDestinati
 
   return (
     <form action={formAction} className="login-form">
+      <input type="hidden" name="next" value={next} />
       <label>
         <span>组织账号</span>
         <span className="input-with-icon">

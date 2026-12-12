@@ -1,15 +1,15 @@
 "use client";
 
 import { useActionState, useEffect, useMemo, useRef, useState } from "react";
-import { createPortal, useFormStatus } from "react-dom";
+import { createPortal } from "react-dom";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { CalendarDays, CalendarPlus, CheckCircle2, ChevronDown, Download, Eye, EyeOff, FileSpreadsheet, LoaderCircle, PencilLine, Plus, RotateCcw, Search, Trash2, Upload, UserMinus, UserRoundCheck } from "lucide-react";
+import { CalendarPlus, CheckCircle2, ChevronDown, Eye, EyeOff, LoaderCircle, PencilLine, Plus, RotateCcw, Search, Trash2, UserMinus, UserRoundCheck } from "lucide-react";
 import {
   addMemberAction,
   createWeekAction,
   deleteAccountAction,
   deleteWeekAction,
-  importScoresAction,
   renameAccountAction,
   renameWeekAction,
   resetPasswordAction,
@@ -24,20 +24,15 @@ import type { MemberRow, ScoreWeek } from "@/lib/types";
 
 const initialState: AdminFormState = {};
 
-export function SaveScoresButton() {
-  const { pending } = useFormStatus();
-  return (
-    <button className="primary-button" type="submit" disabled={pending}>
-      {pending ? <><LoaderCircle className="spin" size={17} /> 保存中</> : "保存战绩与扣包调整"}
-    </button>
-  );
-}
-
 export function AddMemberForm() {
   const [state, action, pending] = useActionState(addMemberAction, initialState);
   const [showInitialPassword, setShowInitialPassword] = useState(false);
+  const [open, setOpen] = useState(false);
   return (
-    <form action={action} className="compact-form">
+    <section className="panel admin-tool-card add-member-card">
+    <h2>添加账号</h2>
+    <button type="button" aria-expanded={open} aria-controls="aw-add-member" onClick={() => setOpen(!open)}>添加账号 <ChevronDown size={18} /></button>
+    <form id="aw-add-member" action={action} className="compact-form">
       <div className="form-grid account-form-grid">
         <label><span>游戏昵称 / 登录账号</span><input name="displayName" placeholder="输入游戏中的名字" required /></label>
         <label>
@@ -52,8 +47,8 @@ export function AddMemberForm() {
         <label>
           <span>账号类型</span>
           <select name="accountType" defaultValue="member">
-            <option value="member">正式组员（参与积分和发包）</option>
-            <option value="guest">游客（仅浏览，不参与统计）</option>
+            <option value="member">正式组员</option>
+            <option value="guest">共享游客（只读）</option>
           </select>
         </label>
         <label><span>备注</span><input name="note" placeholder="如：高层（可空）" /></label>
@@ -64,21 +59,26 @@ export function AddMemberForm() {
         {pending ? <><LoaderCircle className="spin" size={17} /> 添加中</> : <><Plus size={17} /> 添加账号</>}
       </button>
     </form>
+    </section>
   );
 }
 
-export function CreateWeekForm() {
+export function CreateWeekForm({ suggestedDate }: { suggestedDate: string }) {
   const [state, action, pending] = useActionState(createWeekAction, initialState);
+  const router = useRouter();
+  useEffect(() => {
+    if (state.createdWeekId) router.replace(`/admin?week=${state.createdWeekId}`);
+  }, [router, state.createdWeekId]);
   return (
-    <form action={action} className="compact-form week-form">
+    <form id="new-week" action={action} className="compact-form week-form">
       <div className="form-grid">
-        <label><span>统计周名称</span><input name="title" placeholder="例如：第2期 · 风之要塞" required /></label>
-        <label><span>发包起始日（周六）</span><input name="eventDate" type="date" required /></label>
+        <label><span>统计周名称</span><input name="title" maxLength={50} placeholder="例如：第2期 · 风之要塞" required /></label>
+        <label><span>起始日（周六）</span><input name="eventDate" type="date" defaultValue={suggestedDate} required /></label>
       </div>
       {state.error && <div className="form-message error">{state.error}</div>}
       {state.success && <div className="form-message success"><CheckCircle2 size={15} />{state.success}</div>}
       <button className="secondary-button" type="submit" disabled={pending}>
-        {pending ? <LoaderCircle className="spin" size={17} /> : <CalendarPlus size={17} />} 创建新一周
+        {pending ? <LoaderCircle className="spin" size={17} /> : <CalendarPlus size={17} />} 创建并切换到草稿
       </button>
     </form>
   );
@@ -87,72 +87,40 @@ export function CreateWeekForm() {
 export function WeekManagementList({ weeks, currentWeekId, today }: { weeks: ScoreWeek[]; currentWeekId: number | null; today: string }) {
   return (
     <div className="week-management-list">
-      {weeks.map((week) => (
-        <article key={week.id} className={week.id === currentWeekId ? "current" : ""}>
-          <span className="week-list-icon"><CalendarDays size={16} /></span>
-          <form action={renameWeekAction} className="week-rename-form">
-            <input type="hidden" name="weekId" value={week.id} />
-            <input name="title" className="week-title-input" defaultValue={week.title} maxLength={50} aria-label={`${week.title}的统计周名称`} required />
-            <span className="week-rename-meta">
-              <small>{week.eventDate}{week.id === currentWeekId ? " · 当前默认周" : ""}</small>
-              <button type="submit" className="text-button week-rename-button"><PencilLine size={13} />保存名称</button>
-            </span>
-          </form>
-          <form action={setWeekStatusAction} className="week-status-form">
-            <input type="hidden" name="weekId" value={week.id} />
-            <input type="hidden" name="status" value={week.status === "draft" ? "published" : week.status === "published" ? "locked" : "published"} />
-            <button type="submit" className={`text-button week-status-button status-${week.status}`}>
-              {week.status === "draft" ? "发布" : week.status === "published" ? "锁定" : "解除锁定"}
-            </button>
-          </form>
-          {week.eventDate > today && <form
-            action={deleteWeekAction}
-            onSubmit={(event) => {
-              if (!confirm(`确定删除“${week.title}”吗？\n该周积分和发包安排会删除，永久累计扣包记录会保留；若该周尚未开始，待执行次数会自动顺延。`)) {
-                event.preventDefault();
-              }
-            }}
-          >
-            <input type="hidden" name="weekId" value={week.id} />
-            <button type="submit" className="text-button danger week-delete-button"><Trash2 size={14} />删除</button>
-          </form>}
-        </article>
-      ))}
+      {weeks.map((week) => {
+        const action = week.status === "draft" ? "发布" : week.status === "published" ? "锁定" : "解除锁定";
+        return (
+          <article key={week.id} className={week.id === currentWeekId ? "current" : ""}>
+            <form action={renameWeekAction} className="week-rename-form">
+              <input type="hidden" name="weekId" value={week.id} />
+              <input key={week.title} name="title" className="week-title-input" defaultValue={week.title} maxLength={50} aria-label={`${week.title}的统计周名称`} required />
+              <button type="submit" className="text-button week-rename-button"><PencilLine size={14} />保存名称</button>
+            </form>
+            <div className="aw-week-tools">
+              <Link href={`/admin?week=${week.id}`} aria-current={week.id === currentWeekId ? "true" : undefined}>
+                {week.eventDate} · {week.status === "draft" ? "草稿" : week.status === "locked" ? "已锁定" : "已发布"}
+                <small>{week.id === currentWeekId ? "当前选中" : "选中该周 →"}</small>
+              </Link>
+              <form action={setWeekStatusAction} className="week-status-form" onSubmit={event => {
+                if (!confirm(`确认${action} ${week.eventDate} “${week.title}”吗？${week.status === "draft" ? "发布后组员将看到成绩与发包计划。" : ""}`)) event.preventDefault();
+              }}>
+                <input type="hidden" name="weekId" value={week.id} />
+                <input type="hidden" name="expectedStatus" value={week.status} />
+                <input type="hidden" name="status" value={week.status === "published" ? "locked" : "published"} />
+                <button type="submit" className={`text-button week-status-button status-${week.status}`}>{action}</button>
+              </form>
+              {week.eventDate > today && week.status !== "locked" && <form action={deleteWeekAction} onSubmit={event => {
+                if (!confirm(`确定删除 ${week.eventDate} “${week.title}”吗？\n该周积分和发包安排会删除，永久累计扣包记录会保留，待执行次数会自动顺延。`)) event.preventDefault();
+              }}>
+                <input type="hidden" name="weekId" value={week.id} />
+                <button type="submit" className="text-button danger week-delete-button"><Trash2 size={14} />删除</button>
+              </form>}
+            </div>
+          </article>
+        );
+      })}
       {!weeks.length && <div className="empty-inline">还没有统计周。</div>}
     </div>
-  );
-}
-
-export function ScoreImportForm({ weekId, weekTitle }: { weekId: number; weekTitle: string }) {
-  const [state, action, pending] = useActionState(importScoresAction, initialState);
-  const [fileName, setFileName] = useState("");
-  return (
-    <form action={action} className="score-import-form">
-      <input type="hidden" name="weekId" value={weekId} />
-      <div className="import-guide">
-        <span className="import-icon"><FileSpreadsheet size={23} /></span>
-        <div><strong>导入到：{weekTitle}</strong><span>成员名称必须与网站完全一致，分数填写非负整数。</span></div>
-      </div>
-      <label className="spreadsheet-picker">
-        <Upload size={18} />
-        <span><strong>{fileName || "选择积分表"}</strong><small>仅支持标准 .xlsx 文件，最大 1MB</small></span>
-        <input
-          name="scoreFile"
-          type="file"
-          accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-          onChange={(event) => setFileName(event.currentTarget.files?.[0]?.name || "")}
-          required
-        />
-      </label>
-      {state.error && <div className="form-message error">{state.error}</div>}
-      {state.success && <div className="form-message success"><CheckCircle2 size={15} />{state.success}</div>}
-      <div className="import-actions">
-        <a className="secondary-button" href="/assets/buliangren-score-import-template.xlsx" download><Download size={16} />下载标准模板</a>
-        <button className="primary-button" type="submit" disabled={pending}>
-          {pending ? <><LoaderCircle className="spin" size={17} />校验并导入</> : <><Upload size={17} />导入本期积分</>}
-        </button>
-      </div>
-    </form>
   );
 }
 
